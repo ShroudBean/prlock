@@ -1,4 +1,5 @@
 import { RULES, SEVERITIES } from './analyze.js';
+import { buildCycloneDxSbom } from './sbom.js';
 
 const ANSI = {
   reset: '\x1b[0m',
@@ -64,6 +65,8 @@ export function formatText(reports, options = {}) {
           (s.modified ? `, ~${s.modified} modified` : '') +
           `, ${s.unchanged} unchanged`
       );
+    } else if (report.ecosystem === 'iac') {
+      lines.push(`  Files scanned: ${s.unchanged}`);
     } else {
       lines.push(`  Packages scanned: ${s.unchanged}`);
     }
@@ -219,7 +222,7 @@ export function formatSarif(reports, options = {}) {
           {
             physicalLocation: {
               artifactLocation: { uri: f.file.replace(/\\/g, '/') },
-              region: { startLine: 1 },
+              region: { startLine: f.line ?? 1 },
             },
           },
         ],
@@ -259,8 +262,8 @@ export function formatSarif(reports, options = {}) {
 
 /**
  * @param {Array<any>} reports
- * @param {'text' | 'markdown' | 'json' | 'sarif'} [format]
- * @param {{ color?: boolean, version?: string }} [options]
+ * @param {'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx'} [format]
+ * @param {{ color?: boolean, version?: string, sbomInputs?: Array<any> }} [options]
  * @returns {string}
  */
 export function formatReport(reports, format = 'text', options = {}) {
@@ -271,6 +274,8 @@ export function formatReport(reports, format = 'text', options = {}) {
       return formatJson(reports);
     case 'sarif':
       return formatSarif(reports, options);
+    case 'cyclonedx':
+      return buildCycloneDxSbom(options.sbomInputs ?? [], options);
     case 'text':
     default:
       return formatText(reports, options);
