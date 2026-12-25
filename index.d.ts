@@ -1,15 +1,16 @@
-export type Ecosystem = 'npm' | 'pnpm' | 'cargo' | 'uv';
+export type Ecosystem = 'npm' | 'pnpm' | 'cargo' | 'uv' | 'iac';
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
-export type Format = 'text' | 'markdown' | 'json' | 'sarif';
+export type Format = 'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx';
 
 export interface PackageEntry {
-  ecosystem: Ecosystem;
+  ecosystem: Exclude<Ecosystem, 'iac'>;
   name: string;
   version: string;
   resolved: string | null;
   integrity: string | null;
   integrityAlgo: string | null;
   artifactHashes?: Record<string, string>;
+  license?: string | null;
   hasInstallScript: boolean;
   inBundle?: boolean;
   dev: boolean;
@@ -48,6 +49,14 @@ export interface Finding {
   toVersion: string | null;
   location: string | null;
   resolved: string | null;
+  line?: number;
+  advisoryId?: string;
+  aliases?: string[];
+  cves?: string[];
+  kev?: boolean;
+  epss?: number | null;
+  epssPercentile?: number | null;
+  fixedVersion?: string | null;
 }
 
 export interface PackageChange {
@@ -86,6 +95,13 @@ export interface LockfileReport {
 export interface AnalysisOptions {
   file?: string;
   allowedHosts?: string[];
+  allowedSchemes?: string[];
+  strictRegistry?: boolean;
+  blockGit?: boolean;
+  blockLocal?: boolean;
+  denyPackages?: string[];
+  denyLicenses?: string[];
+  allowLicenses?: string[];
   ignoreRules?: string[];
   ignorePackages?: string[];
   baseRef?: string | null;
@@ -96,8 +112,24 @@ export interface PrlockConfig {
   failOn?: Severity | 'none';
   format?: Format;
   allowedHosts?: string[];
+  allowedSchemes?: string[];
+  strictRegistry?: boolean;
+  blockGit?: boolean;
+  blockLocal?: boolean;
+  denyPackages?: string[];
+  denyLicenses?: string[];
+  allowLicenses?: string[];
   ignoreRules?: string[];
   ignorePackages?: string[];
+  osv?: boolean;
+  osvDb?: string;
+  enrich?: boolean;
+  kevFile?: string;
+  epssFile?: string;
+  typosquat?: boolean;
+  scanCode?: boolean;
+  scanIac?: boolean;
+  onlyNew?: boolean;
 }
 
 export const LOCKFILE_PATTERNS: readonly string[];
@@ -127,10 +159,69 @@ export function shouldFail(
   failOn: Severity | 'none'
 ): boolean;
 
+export function checkPolicyRisks(
+  entries: PackageEntry[],
+  file: string,
+  options?: Pick<AnalysisOptions, 'denyPackages' | 'denyLicenses' | 'allowLicenses'>
+): Finding[];
+export function mergeFindingsIntoReport(
+  report: LockfileReport,
+  extraFindings: Finding[],
+  options?: Pick<AnalysisOptions, 'ignoreRules' | 'ignorePackages'>
+): LockfileReport;
+
+export function toOsvEcosystem(ecosystem: string): string | null;
+export function vulnAffectsPackage(vuln: unknown, osvEco: string, pkgName: string, version: string): boolean;
+export function loadOsvDatabase(dbPath: string): unknown[];
+export function loadKevFile(filePath: string): Set<string>;
+export function loadEpssFile(filePath: string): Map<string, { epss: number; percentile: number | null }>;
+export function queryOsvOnline(entries: PackageEntry[]): Promise<Map<string, unknown[]>>;
+export function queryOsvOffline(entries: PackageEntry[], dbRecords: unknown[]): Map<string, unknown[]>;
+export function fetchKevOnline(): Promise<Set<string>>;
+export function fetchEpssOnline(cveIds: string[]): Promise<Map<string, { epss: number; percentile: number | null }>>;
+export function buildOsvFindings(
+  entries: PackageEntry[],
+  matches: Map<string, unknown[]>,
+  options: {
+    file: string;
+    kevSet?: Set<string> | null;
+    epssMap?: Map<string, { epss: number; percentile: number | null }> | null;
+  }
+): { findings: Finding[]; vulnerabilities: unknown[] };
+
+export function detectTyposquat(name: string, ecosystem: string): string | null;
+export function checkTyposquats(entries: PackageEntry[], file: string): Finding[];
+export function scanInstalledPackages(
+  baseDir: string,
+  entries: PackageEntry[],
+  file: string
+): { findings: Finding[]; scannedPackages: number; skippedPackages: number; licenses: Map<string, string> };
+
+export function discoverIacFiles(
+  cwd: string,
+  options?: { recursive?: boolean }
+): Array<{ relPath: string; kind: 'dockerfile' | 'workflow' }>;
+export function scanDockerfile(content: string, file: string): LockfileReport;
+export function scanWorkflow(content: string, file: string): LockfileReport;
+export function scanIacWorkspace(
+  cwd: string,
+  options?: { recursive?: boolean; ignoreRules?: string[] }
+): LockfileReport[];
+
+export function buildPurl(entry: Pick<PackageEntry, 'ecosystem' | 'name' | 'version'>): string;
+export function buildCycloneDxSbom(
+  inputs: Array<{ packages: PackageEntry[]; vulnerabilities?: unknown[] }>,
+  options?: { version?: string }
+): string;
+
 export function formatReport(
   reports: LockfileReport[],
   format?: Format,
-  options?: { color?: boolean; version?: string }
+  options?: {
+    color?: boolean;
+    version?: string;
+    sbomInputs?: Array<{ packages: PackageEntry[]; vulnerabilities?: unknown[] }>;
+  }
 ): string;
 export function formatText(
   reports: LockfileReport[],

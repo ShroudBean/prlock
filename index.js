@@ -11,10 +11,43 @@ export {
   compareVersions,
   diffLockfiles,
   auditLockfile,
+  checkPolicyRisks,
+  mergeFindingsIntoReport,
   redactUrl,
   shouldFail,
   filterFindings,
 } from './src/analyze.js';
+
+export {
+  toOsvEcosystem,
+  vulnAffectsPackage,
+  loadOsvDatabase,
+  loadKevFile,
+  loadEpssFile,
+  queryOsvOnline,
+  queryOsvOffline,
+  fetchKevOnline,
+  fetchEpssOnline,
+  buildOsvFindings,
+} from './src/osv.js';
+
+export {
+  detectTyposquat,
+  checkTyposquats,
+  scanInstalledPackages,
+} from './src/behavior.js';
+
+export {
+  discoverIacFiles,
+  scanDockerfile,
+  scanWorkflow,
+  scanIacWorkspace,
+} from './src/iac.js';
+
+export {
+  buildPurl,
+  buildCycloneDxSbom,
+} from './src/sbom.js';
 
 export {
   formatReport,
