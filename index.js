@@ -57,6 +57,43 @@ export {
 } from './src/html.js';
 
 export {
+  tokenizeJs,
+  analyzeJsIndirection,
+} from './src/ast.js';
+
+export {
+  loadReputationFile,
+  fetchReputationOnline,
+  evaluateReputation,
+} from './src/reputation.js';
+
+export {
+  parseTarEntries,
+  parseApkInstalled,
+  parseDpkgStatus,
+  scanImageTar,
+} from './src/image.js';
+
+export {
+  collectImportedPackages,
+  classifyReachability,
+  buildFixPlan,
+  applyPackageJsonFixes,
+  buildComplianceReport,
+} from './src/reachability.js';
+
+export {
+  detectContainerRuntime,
+  buildSandboxArgs,
+  runSandboxCheck,
+} from './src/sandbox.js';
+
+export {
+  scanTerraform,
+  scanKubernetesYaml,
+} from './src/iac.js';
+
+export {
   formatReport,
   formatText,
   formatMarkdown,

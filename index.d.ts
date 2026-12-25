@@ -1,4 +1,4 @@
-export type Ecosystem = 'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv' | 'poetry' | 'go' | 'iac';
+export type Ecosystem = 'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv' | 'poetry' | 'go' | 'alpine' | 'debian' | 'ubuntu' | 'iac';
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export type Format = 'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx' | 'html';
 
@@ -221,6 +221,47 @@ export function formatHtml(
   reports: LockfileReport[],
   options?: { version?: string }
 ): string;
+export function tokenizeJs(src: string): Array<{ type: 'ident' | 'string' | 'punct'; value: string; line: number }>;
+export function analyzeJsIndirection(src: string): string[];
+export function loadReputationFile(filePath: string): Record<string, unknown>;
+export function fetchReputationOnline(entries: PackageEntry[]): Promise<Map<string, unknown>>;
+export function evaluateReputation(
+  entries: PackageEntry[],
+  repData: Map<string, unknown> | Record<string, unknown>,
+  file: string
+): Finding[];
+export function parseTarEntries(input: Buffer): Array<{ name: string; type: string; data: Buffer }>;
+export function parseApkInstalled(text: string): Array<{ name: string; version: string; license: string | null; origin: string | null }>;
+export function parseDpkgStatus(text: string): Array<{ name: string; version: string; license: string | null; source: string | null }>;
+export function scanImageTar(tarPath: string): {
+  os: { id: string | null; versionId: string | null; osvEcosystem: string | null };
+  layersScanned: number;
+  packages: PackageEntry[];
+};
+export function scanTerraform(content: string, file: string): LockfileReport;
+export function scanKubernetesYaml(content: string, file: string, kind?: 'kubernetes' | 'helm'): LockfileReport;
+export function collectImportedPackages(cwd: string): Set<string>;
+export function classifyReachability(entry: PackageEntry, imported: Set<string>): 'direct' | 'transitive' | 'unused';
+export function buildFixPlan(reports: LockfileReport[]): {
+  count: number;
+  upgrades: Array<{ ecosystem: string; packageName: string; fromVersion: string | null; toVersion: string; command: string; advisories: string[]; file: string }>;
+};
+export function applyPackageJsonFixes(cwd: string, plan: { upgrades: Array<{ ecosystem: string; packageName: string; toVersion: string }> }): string[];
+export function buildComplianceReport(
+  reports: LockfileReport[],
+  framework: 'soc2' | 'iso27001' | 'nist'
+): {
+  framework: string;
+  name: string;
+  overallStatus: 'pass' | 'fail';
+  controls: Array<{ id: string; title: string; status: 'pass' | 'fail'; findingCount: number; rulesTriggered: string[] }>;
+};
+export function detectContainerRuntime(): 'docker' | 'podman' | null;
+export function buildSandboxArgs(targetDir: string, image?: string): string[];
+export function runSandboxCheck(
+  targetDir: string,
+  options?: { runtime?: 'docker' | 'podman' | null; image?: string }
+): { available: boolean; runtime: string | null; passed: boolean; findings: Finding[]; message: string };
 export function formatReport(
   reports: LockfileReport[],
   format?: Format,
