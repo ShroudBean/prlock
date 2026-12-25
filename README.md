@@ -5,16 +5,16 @@
 [![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](./package.json)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-Zero-dependency, offline-first supply-chain security CLI for **npm**, **pnpm**, **Cargo**, and **uv**.
+Zero-dependency, offline-first supply-chain security CLI for **npm**, **pnpm**, **Yarn**, **Cargo**, **uv**, **Poetry**, and **Go**.
 
 Unifies the core workflows of five separate tools inside one auditable, zero-runtime-dependency package:
 
-- **Lockfile diff & risk audit** (`PRL001`–`PRL011`) — same-version integrity tampering, new install scripts, registry host switches, weakened/removed hashes, downgrades, major jumps, unpinned git refs, and redacted URL credentials.
+- **Lockfile diff & risk audit** (`PRL001`–`PRL011`) — same-version integrity tampering, new install scripts, registry host switches, weakened/removed hashes, downgrades, major jumps, unpinned git refs, and redacted URL credentials across `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (v1 & Berry), `Cargo.lock`, `uv.lock`, `poetry.lock`, and `go.sum`.
 - **`lockfile-lint`-style provenance policy** — `--allow-host`, `--allowed-schemes`, `--strict-registry`, `--block-git`, `--block-local`.
 - **GitHub `dependency-review-action`-style PR gating** — `--only-new` diff scoping, SPDX `--deny-license` / `--allow-license`, and `--deny-pkg` (supports globs like `@evil/*`).
 - **OSV-Scanner-style CVE & `MAL-` malware scanning** — offline `--osv-db <file|dir>` or opt-in live `--osv` against `api.osv.dev`, plus **CISA KEV** and **FIRST EPSS** enrichment (`--kev-file` / `--epss-file` offline, or `--enrich` / `--online` live).
-- **Socket-style behavior & typosquat detection** — built-in popular-package typosquatting (`--typosquat`) and static `node_modules` inspection (`--scan-code`, never executes code) for risky install scripts, env/credential exfiltration combos, obfuscation/eval, and raw IP/webhook endpoints.
-- **Trivy-style IaC checks & CycloneDX 1.5 SBOM export** — Dockerfile & GitHub Actions hardening (`--scan-iac`, including SHA-pinning checks), plus `--format cyclonedx` / `--sbom <file>` with `purl`, hashes, licenses, and KEV/EPSS-enriched vulnerabilities.
+- **Socket-style behavior, JS deobfuscation & typosquat detection** — built-in popular-package typosquatting (`--typosquat`) and static `--scan-code` inspection (never executes code) for **JS `node_modules`** (including escape/concat/bracket/base64 deobfuscation via `PRL030`), **Python `.venv` / `setup.py`** (`PRL031`), and **Cargo `build.rs` / proc-macros** (`PRL032`).
+- **Trivy-style IaC checks, CycloneDX 1.5 SBOM & standalone HTML dashboard** — Dockerfile & GitHub Actions hardening (`--scan-iac`), `--format cyclonedx` / `--sbom <file>`, and offline interactive `--format html`.
 
 > **Offline by default:** `prlock` makes **zero network requests** unless you explicitly pass `--osv`, `--enrich`, or `--online`.
 
@@ -80,6 +80,9 @@ npx prlock --scan-iac --recursive
 | `PRL016` | `critical` | Potential secret exfiltration | Same JS file reads env/credential paths and performs outbound network calls. |
 | `PRL017` | `high` | Dynamic execution or obfuscation | `eval`/`Function` paired with decoding, long hex/unicode escape blobs, or obfuscated install scripts. |
 | `PRL018` | `medium` | Raw IP or webhook endpoint | Hardcoded public IPv4 URL or webhook/pastebin-style exfil host. |
+| `PRL030` | `high` | Obfuscated sensitive API or URL | Static JS deobfuscation revealed hidden `eval`, `Function`, `child_process`, secret env access, credential paths, webhooks, or `curl \| sh`. |
+| `PRL031` | `high` | Suspicious Python package behavior | `setup.py` `cmdclass` hooks, encoded `exec`/`eval`, downloader subprocesses, or credential + network exfil in Python source. |
+| `PRL032` | `high` | Suspicious Rust build script or proc-macro | Cargo `build.rs` or proc-macro crate spawns shell/downloader commands or combines credential/env access with outbound network calls. |
 
 ### Policy gating (`dependency-review`)
 | ID | Severity | Title | What it detects |
@@ -111,7 +114,7 @@ npx prlock --scan-iac --recursive
 | `--audit [file...]` | Audit current lockfile snapshot(s) without diffing. |
 | `--all` | Run lockfile + typosquat + `--scan-code` + `--scan-iac` (stays offline). |
 | `--only-new` | In diff mode, only check added/changed packages for OSV/license/code/typosquat. |
-| `--format <fmt>` | `text` (default), `markdown`, `json`, `sarif` (2.1.0), or `cyclonedx` (1.5). |
+| `--format <fmt>` | `text` (default), `markdown`, `json`, `sarif` (2.1.0), `cyclonedx` (1.5), or `html` (standalone offline dashboard). |
 | `--output <file>` | Write formatted report to a file. |
 | `--sbom <file>` | Write a CycloneDX 1.5 SBOM alongside the primary report. |
 | `--fail-on <sev>` | Exit `1` on `>=` severity: `critical`, `high` (default), `medium`, `low`, or `none`. |
@@ -206,9 +209,9 @@ Full TypeScript declarations are bundled in `index.d.ts`, exporting lockfile par
 
 - **Zero-dependency design means no container image OS-layer unpacking:** `prlock` scans lockfiles, installed `node_modules` JS source, Dockerfiles, and GitHub Actions workflows — it does **not** pull or unpack OCI container images or scan Alpine/Debian/RHEL OS packages (use Trivy or Grype for OS-layer image scanning).
 - **Heuristic behavior analysis vs hosted threat intel:** `--scan-code` and `--typosquat` run fast static checks locally without any account or telemetry, which catches common malicious patterns but cannot replace dynamic sandboxing or full-registry graph analysis.
-- **Installed JS code only:** `--scan-code` inspects `node_modules/` for npm/pnpm; Cargo/uv source scanning is not yet implemented.
-- **License coverage:** license policy reads `license` directly from `package-lock.json` v2/v3 and from installed `node_modules/<pkg>/package.json` when `--scan-code` is enabled; `Cargo.lock` and `uv.lock` do not store licenses.
-- **Supported lockfiles:** `package-lock.json` (v1/v2/v3), `npm-shrinkwrap.json`, `pnpm-lock.yaml` (v6/v9/v13 multi-doc), `Cargo.lock` (v3/v4), and `uv.lock` (`yarn.lock` not yet supported).
+- **Installed source scanning scope:** `--scan-code` statically inspects JS `node_modules/`, Python `.venv`/`venv` site-packages (and local `setup.py`), and Rust cached crates under `$CARGO_HOME/registry/src` (`build.rs` and proc-macros). Go module source scanning is not yet implemented.
+- **License coverage:** reads `license` from `package-lock.json` v2/v3, installed JS `package.json`, Python `.dist-info/METADATA`, and Rust `Cargo.toml` when `--scan-code` runs.
+- **Supported lockfiles:** `package-lock.json` (v1/v2/v3), `npm-shrinkwrap.json`, `pnpm-lock.yaml` (v6/v9/v13 multi-doc), `yarn.lock` (v1 Classic & Berry v2/v3/v4), `Cargo.lock` (v3/v4), `uv.lock`, `poetry.lock`, and `go.sum`.
 
 ## Development
 

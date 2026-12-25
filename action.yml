@@ -16,7 +16,7 @@ inputs:
     required: false
     default: 'HEAD'
   format:
-    description: Output format (text, markdown, json, sarif, cyclonedx).
+    description: Output format (text, markdown, json, sarif, cyclonedx, html).
     required: false
     default: 'markdown'
   output:
@@ -100,7 +100,7 @@ inputs:
     required: false
     default: 'false'
   scan-code:
-    description: Statically inspect installed node_modules code and install scripts.
+    description: Statically inspect installed JS, Python (.venv), and Cargo crate code.
     required: false
     default: 'false'
   scan-iac:

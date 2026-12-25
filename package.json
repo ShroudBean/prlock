@@ -1,7 +1,7 @@
 {
   "name": "prlock",
-  "version": "0.2.0",
-  "description": "Zero-dependency, offline-first supply-chain security CLI for npm, pnpm, Cargo, and uv. Combines lockfile diffing, lockfile-lint provenance policy, OSV/MAL/KEV/EPSS scanning, license gating, typosquat/code behavior checks, Dockerfile/Actions IaC checks, and CycloneDX SBOM export.",
+  "version": "0.3.0",
+  "description": "Zero-dependency, offline-first supply-chain security CLI for npm, pnpm, Yarn, Cargo, uv, Poetry, and Go. Combines lockfile diffing, provenance policy, OSV/MAL/KEV/EPSS, license gating, JS deobfuscation, JS/Python/Rust code scanning, Dockerfile/Actions IaC checks, CycloneDX SBOMs, and standalone HTML reports.",
   "author": "Avinash Poudel",
   "type": "module",
   "license": "MIT",

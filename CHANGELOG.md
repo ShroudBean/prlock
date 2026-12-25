@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-25
+
+### Added
+- **3 new lockfile ecosystems (`src/parsers.js`):** added `yarn.lock` (both Yarn v1 Classic and Yarn Berry v2/v3/v4 YAML), `poetry.lock` (TOML with per-artifact hashes), and `go.sum` (module zip + `/go.mod` hash tracking), with OSV ecosystem mappings (`npm`, `PyPI`, `Go`) and CycloneDX `purl`/Go `h1:` hash conversion.
+- **Static JS deobfuscation (`src/behavior.js`, `PRL030`):** folds `\xNN` / ASCII `\u00NN` escapes, chained string concatenations, `['a','b'].join('')`, numeric `String.fromCharCode`, bracket property access on globals/objects (including `process.env['KEY']`), and printable base64 `Buffer.from`/`atob` literals to expose concealed `eval`, `Function`, `child_process`, secret env reads, credential paths, webhooks, and `curl | sh`.
+- **Python & Rust static source scanning (`src/behavior.js`, `PRL031`–`PRL032`):** extends `--scan-code` to Python (`.venv`/`venv` site-packages and local `setup.py`, plus `.dist-info/METADATA` license enrichment) and Rust (`$CARGO_HOME/registry/src` `build.rs` and proc-macro `src/lib.rs`, plus `Cargo.toml` license enrichment).
+- **Standalone offline HTML report (`src/html.js`, `--format html`):** single self-contained HTML dashboard (zero external fonts/scripts/CDN calls) with graphite dark/light theme, severity distribution bar, ecosystem breakdown, live search/filter sidebar, expandable remediation rows with `PRLxxx` keycaps, KEV/EPSS meta tags, and collapsible package-changes ledger.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
