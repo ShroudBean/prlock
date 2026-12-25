@@ -1,5 +1,10 @@
 # prlock
 
+[![CI](https://github.com/ShroudBean/prlock/actions/workflows/ci.yml/badge.svg)](https://github.com/ShroudBean/prlock/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/prlock.svg)](https://www.npmjs.com/package/prlock)
+[![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](./package.json)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 Zero-dependency lockfile PR risk auditor for **npm**, **pnpm**, **Cargo**, and **uv**.
 
 Turns 10,000-line lockfile diffs into a concise, deterministic supply-chain risk report—locally, in CI, in GitHub PR summaries, or as **SARIF 2.1.0**.
@@ -118,7 +123,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ShroudBean/prlock@v1
+      - uses: ShroudBean/prlock@v0.1.0
         with:
           base: origin/${{ github.base_ref }}
           head: HEAD
@@ -129,7 +134,7 @@ jobs:
 ### Upload SARIF 2.1.0 to GitHub Code Scanning
 
 ```yaml
-      - uses: ShroudBean/prlock@v1
+      - uses: ShroudBean/prlock@v0.1.0
         with:
           base: origin/${{ github.base_ref }}
           head: HEAD
