@@ -4,15 +4,21 @@ export const LOCKFILE_PATTERNS = Object.freeze([
   'package-lock.json',
   'npm-shrinkwrap.json',
   'pnpm-lock.yaml',
+  'yarn.lock',
   'Cargo.lock',
   'uv.lock',
+  'poetry.lock',
+  'go.sum',
 ]);
 
 const DEFAULT_HOSTS = Object.freeze({
   npm: 'registry.npmjs.org',
   pnpm: 'registry.npmjs.org',
+  yarn: 'registry.yarnpkg.com',
   cargo: 'crates.io',
   uv: 'pypi.org',
+  poetry: 'pypi.org',
+  go: 'proxy.golang.org',
 });
 
 const SHA1_40_RE = /^[0-9a-f]{40}$/i;
@@ -20,23 +26,29 @@ const SHA256_64_RE = /^[0-9a-f]{64}$/i;
 
 /**
  * @param {string} filePath
- * @returns {'npm' | 'pnpm' | 'cargo' | 'uv' | null}
+ * @returns {'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv' | 'poetry' | 'go' | null}
  */
 export function detectEcosystem(filePath) {
   const base = path.basename(filePath);
   if (base === 'package-lock.json' || base === 'npm-shrinkwrap.json') return 'npm';
   if (base === 'pnpm-lock.yaml') return 'pnpm';
+  if (base === 'yarn.lock') return 'yarn';
   if (base === 'Cargo.lock') return 'cargo';
   if (base === 'uv.lock') return 'uv';
+  if (base === 'poetry.lock') return 'poetry';
+  if (base === 'go.sum') return 'go';
   if (/(^|[-_.])(package-lock|npm-shrinkwrap)([-_.].*)?\.json$/i.test(base)) return 'npm';
   if (/(^|[-_.])pnpm-lock([-_.].*)?\.ya?ml$/i.test(base)) return 'pnpm';
+  if (/(^|[-_.])yarn([-_.].*)?\.lock$/i.test(base)) return 'yarn';
   if (/(^|[-_.])Cargo([-_.].*)?\.lock$/i.test(base)) return 'cargo';
   if (/(^|[-_.])uv([-_.].*)?\.lock$/i.test(base)) return 'uv';
+  if (/(^|[-_.])poetry([-_.].*)?\.lock$/i.test(base)) return 'poetry';
+  if (/(^|[-_.])go([-_.].*)?\.sum$/i.test(base)) return 'go';
   return null;
 }
 
 /**
- * Extract hash algorithm prefix from SRI, uv hash, or raw hex checksum.
+ * Extract hash algorithm prefix from SRI, uv hash, Go h1 hash, or raw hex checksum.
  * @param {string | null | undefined} integrity
  * @returns {string | null}
  */
@@ -45,6 +57,7 @@ function detectIntegrityAlgo(integrity) {
   const trimmed = integrity.trim();
   const sriMatch = trimmed.match(/^(sha512|sha384|sha256|sha1|md5)[-:]/i);
   if (sriMatch) return sriMatch[1].toLowerCase();
+  if (/^h1:/i.test(trimmed)) return 'sha256';
   if (SHA256_64_RE.test(trimmed)) return 'sha256';
   if (SHA1_40_RE.test(trimmed)) return 'sha1';
   return 'unknown';
@@ -826,7 +839,7 @@ function parseTomlPackages(content) {
   let arrayBuf = '';
 
   const flushArray = () => {
-    if (current && !inSubTable && arrayKey === 'wheels') {
+    if (current && !inSubTable && (arrayKey === 'wheels' || arrayKey === 'files')) {
       const tables = [];
       let depth = 0;
       let start = -1;
@@ -856,7 +869,7 @@ function parseTomlPackages(content) {
           }
         }
       }
-      current.wheels = tables;
+      current[arrayKey] = tables;
     }
     arrayKey = null;
     arrayBuf = '';
@@ -948,7 +961,7 @@ function parseTomlPackages(content) {
         arrayKey = key;
         arrayBuf = val;
         bracketDepth = depth;
-      } else if (key === 'wheels') {
+      } else if (key === 'wheels' || key === 'files') {
         arrayKey = key;
         arrayBuf = val;
         flushArray();
@@ -1084,12 +1097,328 @@ function parseUvLockfile(content) {
 }
 
 /**
+ * Parse a Yarn descriptor key like `"@scope/pkg@^1.0.0"` or `"pkg@npm:^1.0.0"`.
+ * @param {string} rawDescriptor
+ * @returns {{ name: string, protocol: string | null }}
+ */
+function parseYarnDescriptor(rawDescriptor) {
+  const first = rawDescriptor.split(',')[0].trim();
+  const unquoted = unquoteYaml(first);
+  const searchFrom = unquoted.startsWith('@') ? unquoted.indexOf('/') + 1 : 0;
+  const atIdx = searchFrom > 0 ? unquoted.indexOf('@', searchFrom) : unquoted.indexOf('@');
+  if (atIdx <= 0) return { name: unquoted, protocol: null };
+  const name = unquoted.slice(0, atIdx);
+  const spec = unquoted.slice(atIdx + 1);
+  const protoMatch = spec.match(/^([a-z]+):/i);
+  return { name, protocol: protoMatch ? protoMatch[1].toLowerCase() : null };
+}
+
+function parseYarnBerryResolution(res) {
+  if (!res) return null;
+  const trimmed = unquoteYaml(res);
+  if (/^.+@(workspace|link|portal|file):/i.test(trimmed)) {
+    const idx = trimmed.indexOf('@', trimmed.startsWith('@') ? trimmed.indexOf('/') + 1 : 0);
+    return idx >= 0 ? trimmed.slice(idx + 1) : `file:${trimmed}`;
+  }
+  const npmMatch = trimmed.match(/^(.+)@npm:(.+)$/i);
+  if (npmMatch) {
+    return `https://registry.yarnpkg.com/${npmMatch[1]}/-/${path.posix.basename(npmMatch[1])}-${npmMatch[2]}.tgz`;
+  }
+  if (/^.+@(https?:|git\+|github:|ssh:)/i.test(trimmed)) {
+    const idx = trimmed.indexOf('@', trimmed.startsWith('@') ? trimmed.indexOf('/') + 1 : 0);
+    return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+  }
+  return trimmed;
+}
+
+/**
+ * Parse `yarn.lock` (both Yarn v1 Classic and Yarn Berry v2/v3/v4 YAML).
+ * @param {string} content
+ */
+function parseYarnLockfile(content) {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const isBerry = /^__metadata:\s*$/m.test(normalized);
+  const packages = [];
+  const seen = new Set();
+
+  if (isBerry) {
+    const lines = normalized.split('\n');
+    let lockfileVersion = null;
+    let inMeta = false;
+    let current = null;
+
+    const flush = () => {
+      if (!current || !current.name || !current.version) {
+        current = null;
+        return;
+      }
+      const key = `${current.name}@${current.version}:${current.resolution ?? ''}`;
+      if (seen.has(key)) {
+        current = null;
+        return;
+      }
+      seen.add(key);
+      const resolved = parseYarnBerryResolution(current.resolution);
+      const cls = classifySource(resolved, 'yarn');
+      // Berry stores hex checksums (typically 128 hex chars = sha512)
+      const checksum = current.checksum ? current.checksum.trim() : null;
+      const integrity = checksum
+        ? /^(sha512|sha384|sha256|sha1|md5)[-:]/i.test(checksum)
+          ? checksum
+          : checksum.length >= 120
+            ? `sha512-${checksum}`
+            : checksum.length === 64
+              ? `sha256-${checksum}`
+              : checksum
+        : null;
+      packages.push({
+        ecosystem: 'yarn',
+        name: current.name,
+        version: current.version,
+        resolved,
+        integrity,
+        integrityAlgo: detectIntegrityAlgo(integrity),
+        hasInstallScript: false,
+        dev: false,
+        optional: false,
+        location: `${current.name}@${current.version}`,
+        ...cls,
+      });
+      current = null;
+    };
+
+    for (const rawLine of lines) {
+      const line = stripYamlComment(rawLine);
+      if (!line.trim()) continue;
+      const indent = line.length - line.trimStart().length;
+      const trimmed = line.trim();
+
+      if (indent === 0) {
+        flush();
+        if (trimmed === '__metadata:') {
+          inMeta = true;
+          continue;
+        }
+        inMeta = false;
+        const entry = splitYamlEntry(trimmed);
+        if (!entry) continue;
+        const { name, protocol } = parseYarnDescriptor(entry[0]);
+        if (protocol === 'workspace') {
+          current = null;
+          continue;
+        }
+        current = { name, version: null, resolution: null, checksum: null };
+        continue;
+      }
+
+      if (inMeta) {
+        const entry = splitYamlEntry(trimmed);
+        if (entry && unquoteYaml(entry[0]) === 'version') {
+          lockfileVersion = unquoteYaml(entry[1]);
+        }
+        continue;
+      }
+
+      if (!current) continue;
+      if (indent === 2) {
+        const entry = splitYamlEntry(trimmed);
+        if (!entry) continue;
+        const k = unquoteYaml(entry[0]);
+        const v = unquoteYaml(entry[1]);
+        if (k === 'version') current.version = v;
+        else if (k === 'resolution') current.resolution = v;
+        else if (k === 'checksum') current.checksum = v;
+      }
+    }
+    flush();
+    return { ecosystem: 'yarn', lockfileVersion, packages };
+  }
+
+  // Yarn v1 Classic format
+  const lines = normalized.split('\n');
+  let lockfileVersion = '1';
+  let current = null;
+  let inDeps = false;
+
+  const flushClassic = () => {
+    if (!current || !current.name || !current.version) {
+      current = null;
+      return;
+    }
+    const key = `${current.name}@${current.version}:${current.resolved ?? ''}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      const cls = classifySource(current.resolved, 'yarn');
+      packages.push({
+        ecosystem: 'yarn',
+        name: current.name,
+        version: current.version,
+        resolved: current.resolved,
+        integrity: current.integrity,
+        integrityAlgo: detectIntegrityAlgo(current.integrity),
+        hasInstallScript: false,
+        dev: false,
+        optional: false,
+        location: `${current.name}@${current.version}`,
+        ...cls,
+      });
+    }
+    current = null;
+    inDeps = false;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) {
+      const verMatch = trimmed.match(/yarn lockfile v(\d+)/i);
+      if (verMatch) lockfileVersion = verMatch[1];
+      continue;
+    }
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent === 0 && trimmed.endsWith(':')) {
+      flushClassic();
+      const { name } = parseYarnDescriptor(trimmed.slice(0, -1));
+      current = { name, version: null, resolved: null, integrity: null };
+      inDeps = false;
+      continue;
+    }
+    if (!current) continue;
+    if (indent === 2) {
+      inDeps = false;
+      if (trimmed === 'dependencies:' || trimmed === 'optionalDependencies:') {
+        inDeps = true;
+        continue;
+      }
+      const m = trimmed.match(/^([a-zA-Z0-9_-]+)\s+(.+)$/);
+      if (!m) continue;
+      const k = m[1];
+      const v = unquoteYaml(m[2]);
+      if (k === 'version') current.version = v;
+      else if (k === 'resolved') current.resolved = v;
+      else if (k === 'integrity') current.integrity = v;
+    } else if (inDeps) {
+      continue;
+    }
+  }
+  flushClassic();
+  return { ecosystem: 'yarn', lockfileVersion, packages };
+}
+
+/**
+ * Parse `poetry.lock` (TOML).
+ * @param {string} content
+ */
+function parsePoetryLockfile(content) {
+  const { version, packages: rawPackages } = parseTomlPackages(content);
+  const packages = [];
+
+  for (const pkg of rawPackages) {
+    if (!pkg.name) continue;
+    const pkgVersion = typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+    let resolved = null;
+    if (pkg.source && typeof pkg.source === 'object') {
+      const srcType = String(pkg.source.type ?? '').toLowerCase();
+      if (srcType === 'git' && pkg.source.url) {
+        const ref = pkg.source.resolved_reference || pkg.source.reference || '';
+        resolved = `git+${pkg.source.url}${ref ? `#${ref}` : ''}`;
+      } else if (srcType === 'directory' || srcType === 'file') {
+        resolved = `file:${pkg.source.url ?? pkg.name}`;
+      } else if (pkg.source.url) {
+        resolved = pkg.source.url;
+      }
+    }
+    const cls = classifySource(resolved, 'poetry');
+    /** @type {Record<string, string>} */
+    const artifactHashes = {};
+    if (Array.isArray(pkg.files)) {
+      for (const f of pkg.files) {
+        if (f && f.hash) {
+          artifactHashes[f.file ?? `file-${Object.keys(artifactHashes).length}`] = f.hash;
+        }
+      }
+    }
+    const firstHash = Object.values(artifactHashes)[0] ?? null;
+    packages.push({
+      ecosystem: 'poetry',
+      name: pkg.name,
+      version: pkgVersion,
+      resolved,
+      integrity: firstHash,
+      integrityAlgo: detectIntegrityAlgo(firstHash),
+      artifactHashes,
+      hasInstallScript: false,
+      dev: false,
+      optional: pkg.optional === 'true' || pkg.optional === true,
+      location: `${pkg.name}@${pkgVersion}`,
+      ...cls,
+    });
+  }
+
+  return { ecosystem: 'poetry', lockfileVersion: version, packages };
+}
+
+/**
+ * Parse Go `go.sum`. Tracks both module zip checksum and `/go.mod` checksum per module@version.
+ * @param {string} content
+ */
+function parseGoSumLockfile(content) {
+  const byModVer = new Map();
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 3) continue;
+    const [mod, rawVer, hash] = parts;
+    const isGoMod = rawVer.endsWith('/go.mod');
+    const ver = isGoMod ? rawVer.slice(0, -'/go.mod'.length) : rawVer;
+    const key = `${mod}@${ver}`;
+    if (!byModVer.has(key)) {
+      byModVer.set(key, { name: mod, version: ver, zipHash: null, goModHash: null });
+    }
+    const rec = byModVer.get(key);
+    if (isGoMod) rec.goModHash = hash;
+    else rec.zipHash = hash;
+  }
+
+  const packages = [];
+  for (const rec of byModVer.values()) {
+    const host = rec.name.includes('/') ? rec.name.split('/')[0].toLowerCase() : 'proxy.golang.org';
+    const integrity = rec.zipHash ?? rec.goModHash;
+    const artifactHashes = {};
+    if (rec.zipHash) artifactHashes['module.zip'] = rec.zipHash;
+    if (rec.goModHash) artifactHashes['go.mod'] = rec.goModHash;
+    packages.push({
+      ecosystem: 'go',
+      name: rec.name,
+      version: rec.version,
+      resolved: `https://proxy.golang.org/${rec.name}/@v/${rec.version}.zip`,
+      integrity,
+      integrityAlgo: detectIntegrityAlgo(integrity),
+      artifactHashes,
+      hasInstallScript: false,
+      dev: false,
+      optional: false,
+      location: `${rec.name}@${rec.version}`,
+      sourceType: 'registry',
+      isLocal: false,
+      isGit: false,
+      isPinnedGit: false,
+      host: host.includes('.') ? host : 'proxy.golang.org',
+    });
+  }
+
+  return { ecosystem: 'go', lockfileVersion: null, packages };
+}
+
+/**
  * Parse a lockfile by filename or ecosystem identifier.
  * @param {string} content
  * @param {string} filePathOrEcosystem
  */
 export function parseLockfile(content, filePathOrEcosystem) {
-  const known = ['npm', 'pnpm', 'cargo', 'uv'];
+  const known = ['npm', 'pnpm', 'yarn', 'cargo', 'uv', 'poetry', 'go'];
   const ecosystem = known.includes(filePathOrEcosystem)
     ? filePathOrEcosystem
     : detectEcosystem(filePathOrEcosystem);
@@ -1099,6 +1428,9 @@ export function parseLockfile(content, filePathOrEcosystem) {
   }
   if (ecosystem === 'npm') return parseNpmLockfile(content);
   if (ecosystem === 'pnpm') return parsePnpmLockfile(content);
+  if (ecosystem === 'yarn') return parseYarnLockfile(content);
   if (ecosystem === 'cargo') return parseCargoLockfile(content);
+  if (ecosystem === 'poetry') return parsePoetryLockfile(content);
+  if (ecosystem === 'go') return parseGoSumLockfile(content);
   return parseUvLockfile(content);
 }

@@ -253,6 +253,86 @@ wheels = [
     assert.equal(gitPkg.isPinnedGit, true);
   });
 
+  it('parses yarn.lock v1 Classic and Berry v2/v3/v4 YAML', () => {
+    const yarnV1 = [
+      '# yarn lockfile v1',
+      '',
+      '"@scope/demo@^1.0.0", "@scope/demo@~1.0.1":',
+      '  version "1.0.2"',
+      '  resolved "https://registry.yarnpkg.com/@scope/demo/-/demo-1.0.2.tgz#abc123"',
+      '  integrity sha512-abcdef==',
+      '  dependencies:',
+      '    lodash "^4.17.21"',
+    ].join('\n');
+    const v1 = parseLockfile(yarnV1, 'yarn.lock');
+    assert.equal(v1.ecosystem, 'yarn');
+    assert.equal(v1.packages.length, 1);
+    assert.equal(v1.packages[0].name, '@scope/demo');
+    assert.equal(v1.packages[0].version, '1.0.2');
+    assert.equal(v1.packages[0].host, 'registry.yarnpkg.com');
+    assert.equal(v1.packages[0].integrityAlgo, 'sha512');
+
+    const yarnBerry = [
+      '__metadata:',
+      '  version: 8',
+      '',
+      '"lodash@npm:^4.17.21":',
+      '  version: 4.17.21',
+      '  resolution: "lodash@npm:4.17.21"',
+      '  checksum: ' + 'a'.repeat(128),
+      '',
+      '"my-app@workspace:.":',
+      '  version: 0.0.0-use.local',
+      '  resolution: "my-app@workspace:."',
+    ].join('\n');
+    const berry = parseLockfile(yarnBerry, 'yarn.lock');
+    assert.equal(berry.ecosystem, 'yarn');
+    assert.equal(berry.lockfileVersion, '8');
+    assert.equal(berry.packages.length, 1);
+    assert.equal(berry.packages[0].name, 'lodash');
+    assert.equal(berry.packages[0].integrityAlgo, 'sha512');
+  });
+
+  it('parses poetry.lock with per-artifact hashes and git source', () => {
+    const poetry = [
+      '[[package]]',
+      'name = "requests"',
+      'version = "2.32.3"',
+      'optional = false',
+      'files = [',
+      '  {file = "requests-2.32.3-py3-none-any.whl", hash = "sha256:111111"},',
+      '  {file = "requests-2.32.3.tar.gz", hash = "sha256:222222"},',
+      ']',
+      '',
+      '[[package]]',
+      'name = "internal-git"',
+      'version = "0.1.0"',
+      '[package.source]',
+      'type = "git"',
+    ].join('\n');
+    const parsed = parseLockfile(poetry, 'poetry.lock');
+    assert.equal(parsed.ecosystem, 'poetry');
+    assert.equal(parsed.packages.length, 2);
+    assert.equal(Object.keys(parsed.packages[0].artifactHashes).length, 2);
+    assert.equal(parsed.packages[0].integrityAlgo, 'sha256');
+  });
+
+  it('parses go.sum tracking module zip and go.mod hashes', () => {
+    const goSum = [
+      'github.com/gin-gonic/gin v1.10.0 h1:4idfwBJMZ3qB2W5dK6mN7t8y9z0=',
+      'github.com/gin-gonic/gin v1.10.0/go.mod h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      'golang.org/x/net v0.27.0 h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+    ].join('\n');
+    const parsed = parseLockfile(goSum, 'go.sum');
+    assert.equal(parsed.ecosystem, 'go');
+    assert.equal(parsed.packages.length, 2);
+    const gin = parsed.packages.find((p) => p.name === 'github.com/gin-gonic/gin');
+    assert.equal(gin.version, 'v1.10.0');
+    assert.equal(gin.integrityAlgo, 'sha256');
+    assert.ok(gin.artifactHashes['module.zip']);
+    assert.ok(gin.artifactHashes['go.mod']);
+  });
+
   it('throws clear error on invalid JSON or unsupported type', () => {
     assert.throws(() => parseLockfile('{broken', 'package-lock.json'), /Invalid package-lock\.json/);
     assert.throws(() => parseLockfile('', 'unknown.lock'), /Unsupported lockfile type/);
