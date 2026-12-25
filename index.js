@@ -85,13 +85,39 @@ export {
 export {
   detectContainerRuntime,
   buildSandboxArgs,
+  buildTraceSandboxArgs,
+  parseBehaviorTrace,
   runSandboxCheck,
 } from './src/sandbox.js';
 
 export {
   scanTerraform,
   scanKubernetesYaml,
+  scanComposeOrCloudFormation,
 } from './src/iac.js';
+
+export {
+  scaffoldWatchWorkflow,
+  buildWebhookPayload,
+  sendWebhookAlert,
+  buildFixPrContent,
+  openFixPullRequest,
+} from './src/watch.js';
+
+export {
+  maskSecret,
+  scanTextForSecrets,
+  scanSecretsWorkspace,
+} from './src/secrets.js';
+
+export {
+  parseImageRef,
+  pullAndScanImage,
+} from './src/registry.js';
+
+export {
+  startLocalDashboard,
+} from './src/server.js';
 
 export {
   formatReport,

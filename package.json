@@ -1,7 +1,7 @@
 {
   "name": "prlock",
-  "version": "0.4.0",
-  "description": "Zero-dependency, offline-first supply-chain security CLI across 7 ecosystems plus OCI/Docker image OS layers (APK/DPKG). Combines lockfile diffing, provenance policy, OSV/MAL/KEV/EPSS, license gating, JS AST/deobfuscation, JS/Python/Rust code scanning, registry reputation, reachability, auto-fix plans, compliance mapping, Dockerfile/Actions/Terraform/K8s/Helm IaC checks, CycloneDX SBOMs, and standalone HTML reports.",
+  "version": "0.5.0",
+  "description": "Zero-dependency, offline-first supply-chain security CLI across 7 ecosystems plus OCI/Docker image layers (local tar or direct registry pull). Combines lockfile diffing, provenance policy, OSV/MAL/KEV/EPSS, license gating, JS AST/deobfuscation, JS/Python/Rust code scanning, registry reputation, secret scanning, Dockerfile/Actions/Compose/Terraform/K8s/Helm/CloudFormation IaC checks, reachability, auto-fix PRs, scheduled watch workflows, Slack/Discord webhooks, local dashboard server, sandbox behavior tracing, compliance reports, CycloneDX SBOMs, and standalone HTML reports.",
   "author": "Avinash Poudel",
   "type": "module",
   "license": "MIT",

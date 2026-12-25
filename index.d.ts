@@ -258,10 +258,35 @@ export function buildComplianceReport(
 };
 export function detectContainerRuntime(): 'docker' | 'podman' | null;
 export function buildSandboxArgs(targetDir: string, image?: string): string[];
+export function buildTraceSandboxArgs(targetDir: string, probePath: string, scriptRelPath: string, image?: string): string[];
+export function parseBehaviorTrace(stderrText: string): Array<{ kind: string; detail: string }>;
 export function runSandboxCheck(
   targetDir: string,
-  options?: { runtime?: 'docker' | 'podman' | null; image?: string }
-): { available: boolean; runtime: string | null; passed: boolean; findings: Finding[]; message: string };
+  options?: { runtime?: 'docker' | 'podman' | null; image?: string; traceScript?: string | null; probePath?: string }
+): { available: boolean; runtime: string | null; passed: boolean; findings: Finding[]; events: Array<{ kind: string; detail: string }>; message: string };
+
+export function scanComposeOrCloudFormation(content: string, file: string, kind: 'compose' | 'cloudformation'): LockfileReport;
+export function scaffoldWatchWorkflow(cwd: string, options?: { overwrite?: boolean }): string;
+export function buildWebhookPayload(webhookUrl: string, reports: LockfileReport[]): Record<string, unknown>;
+export function sendWebhookAlert(webhookUrl: string, reports: LockfileReport[]): Promise<Record<string, unknown>>;
+export function buildFixPrContent(plan: { upgrades: unknown[] }, updatedSpecs: string[]): { title: string; body: string };
+export function openFixPullRequest(
+  cwd: string,
+  plan: { upgrades: Array<{ ecosystem: string; packageName: string; toVersion: string; fromVersion?: string | null; command?: string; advisories?: string[] }> },
+  options?: { base?: string; branch?: string; dryRun?: boolean }
+): Promise<{ created: boolean; dryRun?: boolean; branch?: string; base?: string; title?: string; body?: string; updatedSpecs?: string[]; reason?: string; url: string | null }>;
+export function maskSecret(raw: string): string;
+export function scanTextForSecrets(content: string, file: string): Finding[];
+export function scanSecretsWorkspace(cwd: string, options?: { ignoreRules?: string[] }): LockfileReport[];
+export function parseImageRef(rawRef: string): { registry: string; repository: string; tag: string };
+export function pullAndScanImage(
+  imageRef: string,
+  options?: { maxBytes?: number }
+): Promise<{ image: string; os: { id: string | null; versionId: string | null; osvEcosystem: string | null }; layersScanned: number; bytesDownloaded: number; packages: PackageEntry[] }>;
+export function startLocalDashboard(
+  runScan: () => Promise<LockfileReport[]> | LockfileReport[],
+  options?: { port?: number; version?: string }
+): Promise<{ server: unknown; url: string }>;
 export function formatReport(
   reports: LockfileReport[],
   format?: Format,

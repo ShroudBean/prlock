@@ -89,7 +89,9 @@ npx prlock --scan-iac --recursive
 | `PRL036` | `high` | Terraform security misconfiguration | Public `0.0.0.0/0` SSH/RDP/DB ingress, disabled encryption, public S3 ACL, wildcard IAM `*`, or hardcoded secrets in `.tf`. |
 | `PRL037` | `high` | Kubernetes security misconfiguration | `privileged`, `hostNetwork`, `hostPID`, `allowPrivilegeEscalation`, `runAsUser: 0`, unpinned image, or plaintext secret env in K8s YAML. |
 | `PRL038` | `high` | Helm chart security misconfiguration | Same checks across `Chart.yaml` + `templates/` and `values*.yaml`. |
-| `PRL039` | `critical` | Sandbox execution anomaly | Hardened Docker/Podman offline dry-run failed (`--sandbox`). |
+| `PRL039` | `critical` | Sandbox execution anomaly | Hardened Docker/Podman dry-run or `--sandbox-trace` probe detected restricted runtime activity. |
+| `PRL040` | `high` | Docker Compose or CloudFormation misconfiguration | Privileged/host namespaces, `docker.sock` mount, exposed DB/SSH ports, public S3 ACL, `0.0.0.0/0` ingress, or disabled encryption. |
+| `PRL041` | `critical` | Hardcoded secret or private key | Leaked AWS, GitHub, OpenAI, Anthropic, Slack, Stripe, Google API key, or PEM private key block (always masked). |
 
 ### Policy gating (`dependency-review`)
 | ID | Severity | Title | What it detects |
@@ -150,6 +152,13 @@ npx prlock --scan-iac --recursive
 | `--apply-fixes` | Apply safe direct upgrades to `package.json` (never runs install automatically). |
 | `--compliance <fw>` | Map findings to `soc2`, `iso27001`, or `nist` controls (`--compliance-out <file>` to save JSON). |
 | `--sandbox` | Run hardened offline Docker/Podman dry-run (refuses host execution if unavailable). |
+| `--sandbox-trace <file>` | Preload `src/sandbox-probe.cjs` inside hardened container to log file/net/DNS/process activity. |
+| `--image <ref>` | Pull & scan a public OCI/Docker image directly (no Docker daemon needed, max 120 MB). |
+| `--scan-secrets` | Scan workspace files for leaked API keys & private keys (always redacted). |
+| `--init-watch` | Scaffold `.github/workflows/prlock-watch.yml` (daily cron + PR/push + SARIF upload). |
+| `--open-fix-pr` | Create a branch, update `package.json`, and open a GitHub PR (`--dry-run` previews read-only). |
+| `--webhook <url>` | Send Slack/Discord/JSON alert when findings meet `--fail-on`. |
+| `--serve` / `--port <n>` | Launch loopback-only `127.0.0.1` local dashboard server (default port `4321`). |
 | `--ignore <rule>` / `--ignore-pkg <name>` | Ignore specific rule IDs or package names. |
 | `--config <file>` | Explicit config path (defaults to `.prlockrc.json`). |
 | `--recursive` | Discover lockfiles and Dockerfiles in subdirectories. |

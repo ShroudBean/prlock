@@ -43,8 +43,12 @@ import {
   fetchReputationOnline,
   loadReputationFile,
 } from '../src/reputation.js';
+import { pullAndScanImage } from '../src/registry.js';
 import { runSandboxCheck } from '../src/sandbox.js';
 import { buildCycloneDxSbom } from '../src/sbom.js';
+import { scanSecretsWorkspace } from '../src/secrets.js';
+import { startLocalDashboard } from '../src/server.js';
+import { openFixPullRequest, scaffoldWatchWorkflow, sendWebhookAlert } from '../src/watch.js';
 
 const VALID_FORMATS = new Set(['text', 'markdown', 'json', 'sarif', 'cyclonedx', 'html']);
 const VALID_FAIL_ON = new Set(['critical', 'high', 'medium', 'low', 'none']);
@@ -121,6 +125,16 @@ Code behavior, reputation, container & IaC (Socket / Trivy / Snyk):
   --compliance <fw>        Emit compliance control report: soc2 | iso27001 | nist
   --compliance-out <file>  Write compliance JSON report to <file> (otherwise stderr summary)
   --sandbox                Run hardened offline Docker/Podman dry-run check (opt-in)
+  --sandbox-trace <file>   Trace a script inside hardened container via sandbox-probe.cjs
+  --image <ref>            Pull & scan public OCI/Docker image (e.g. alpine:3.20, max 120 MB)
+  --scan-secrets           Scan workspace files for leaked API keys & private keys (masked)
+  --init-watch             Scaffold .github/workflows/prlock-watch.yml for continuous monitoring
+  --overwrite              Overwrite existing watch workflow when used with --init-watch
+  --open-fix-pr            Create branch, apply package.json upgrades & open a GitHub PR
+  --dry-run                Preview --open-fix-pr without committing/pushing
+  --webhook <url>          Send Slack/Discord/JSON alert when findings meet --fail-on
+  --serve                  Start loopback-only local dashboard server (127.0.0.1)
+  --port <num>             Port for --serve (default: 4321)
 
   -h, --help               Show this help
   -v, --version            Show version
@@ -175,6 +189,16 @@ function parseArgs(argv) {
     compliance: null,
     complianceOut: null,
     sandbox: false,
+    sandboxTrace: null,
+    image: null,
+    scanSecrets: false,
+    initWatch: false,
+    overwrite: false,
+    openFixPr: false,
+    dryRun: false,
+    webhook: null,
+    serve: false,
+    port: 4321,
     config: null,
     cwd: process.cwd(),
     recursive: false,
@@ -211,6 +235,16 @@ function parseArgs(argv) {
     else if (arg === '--only-reachable') { opts.onlyReachable = true; opts.reachability = true; }
     else if (arg === '--apply-fixes') opts.applyFixes = true;
     else if (arg === '--sandbox') opts.sandbox = true;
+    else if (arg === '--scan-secrets') opts.scanSecrets = true;
+    else if (arg === '--init-watch') opts.initWatch = true;
+    else if (arg === '--overwrite') opts.overwrite = true;
+    else if (arg === '--open-fix-pr') opts.openFixPr = true;
+    else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--serve') opts.serve = true;
+    else if (arg === '--sandbox-trace') { opts.sandboxTrace = requireValue(arg, i++); opts.sandbox = true; }
+    else if (arg === '--image') { opts.image = requireValue(arg, i++); }
+    else if (arg === '--webhook') { opts.webhook = requireValue(arg, i++); }
+    else if (arg === '--port') { opts.port = Number.parseInt(requireValue(arg, i++), 10); }
     else if (arg === '--image-tar') { opts.imageTar = requireValue(arg, i++); }
     else if (arg === '--reputation-file') { opts.reputationFile = requireValue(arg, i++); }
     else if (arg === '--fix-plan') { opts.fixPlan = requireValue(arg, i++); }
@@ -265,6 +299,11 @@ async function main() {
     process.stdout.write(`${VERSION}\n`);
     return 0;
   }
+  if (opts.initWatch) {
+    const written = scaffoldWatchWorkflow(opts.cwd, { overwrite: opts.overwrite });
+    process.stdout.write(`Created ${written}\n`);
+    return 0;
+  }
 
   const config = loadConfig(opts.cwd, opts.config);
   const format = opts.format ?? config.format ?? 'text';
@@ -305,7 +344,7 @@ async function main() {
   const lockfileContexts = [];
 
   const standaloneIacOnly =
-    (useScanIac || Boolean(opts.imageTar)) &&
+    (useScanIac || opts.scanSecrets || Boolean(opts.imageTar) || Boolean(opts.image)) &&
     !opts.all &&
     !opts.audit &&
     !opts.from &&
@@ -471,6 +510,38 @@ async function main() {
     });
   }
 
+  // Direct OCI/Docker Registry v2 image pull & OS-layer scan (no Docker daemon needed)
+  if (opts.image) {
+    const img = await pullAndScanImage(opts.image);
+    const imgReport = {
+      schemaVersion: 1,
+      mode: 'audit',
+      file: opts.image,
+      ecosystem: img.os.id === 'ubuntu' ? 'ubuntu' : img.os.id === 'debian' ? 'debian' : 'alpine',
+      summary: {
+        totalFindings: 0,
+        bySeverity: { critical: 0, high: 0, medium: 0, low: 0 },
+        added: 0,
+        removed: 0,
+        upgraded: 0,
+        downgraded: 0,
+        modified: 0,
+        duplicateAdded: 0,
+        unchanged: img.packages.length,
+      },
+      findings: [],
+      changes: [],
+    };
+    const idx = reports.push(imgReport) - 1;
+    lockfileContexts.push({
+      relPath: opts.image,
+      parsed: { ecosystem: imgReport.ecosystem, lockfileVersion: img.os.versionId, packages: img.packages },
+      reportIndex: idx,
+      targetEntries: img.packages,
+      vulnerabilities: [],
+    });
+  }
+
   // Enrich with code behavior & license metadata, typosquats, policy gates
   for (const ctx of lockfileContexts) {
     const extraFindings = [];
@@ -609,9 +680,14 @@ async function main() {
     reports.push(...iacReports);
   }
 
-  // Opt-in hardened isolated container sandbox check
+  // Secret scanning across workspace files (always masked)
+  if (opts.scanSecrets) {
+    reports.push(...scanSecretsWorkspace(opts.cwd, { ignoreRules: analysisOpts.ignoreRules }));
+  }
+
+  // Opt-in hardened isolated container sandbox check / behavior trace
   if (opts.sandbox) {
-    const sb = runSandboxCheck(opts.cwd);
+    const sb = runSandboxCheck(opts.cwd, { traceScript: opts.sandboxTrace });
     if (!sb.available) {
       throw new Error(sb.message);
     }
@@ -638,15 +714,27 @@ async function main() {
     }
   }
 
-  // Actionable fix plan & optional direct package.json upgrades
-  if (opts.fixPlan || opts.applyFixes) {
+  // Actionable fix plan, optional direct package.json upgrades & GitHub auto-fix PR
+  if (opts.fixPlan || opts.applyFixes || opts.openFixPr) {
     const plan = buildFixPlan(reports);
     if (opts.fixPlan) {
       const fpPath = path.resolve(opts.cwd, opts.fixPlan);
       fs.mkdirSync(path.dirname(fpPath), { recursive: true });
       fs.writeFileSync(fpPath, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
     }
-    if (opts.applyFixes) {
+    if (opts.openFixPr) {
+      const prRes = await openFixPullRequest(opts.cwd, plan, {
+        base: opts.base ?? 'main',
+        dryRun: opts.dryRun,
+      });
+      if (prRes.dryRun) {
+        process.stderr.write(`prlock dry-run PR: ${prRes.title} (${prRes.updatedSpecs.length} update(s))\n`);
+      } else if (prRes.created) {
+        process.stderr.write(`prlock opened fix PR: ${prRes.url}\n`);
+      } else {
+        process.stderr.write(`prlock fix PR skipped: ${prRes.reason}\n`);
+      }
+    } else if (opts.applyFixes) {
       const updated = applyPackageJsonFixes(opts.cwd, plan);
       if (updated.length > 0) {
         process.stderr.write(`prlock: updated package.json (${updated.join(', ')})\n`);
@@ -694,7 +782,16 @@ async function main() {
     process.stdout.write(`${rendered}\n`);
   }
 
-  return shouldFail(reports, failOn) ? 1 : 0;
+  const failed = shouldFail(reports, failOn);
+  if (opts.webhook && failed) {
+    await sendWebhookAlert(opts.webhook, reports);
+  }
+  if (opts.serve) {
+    const { url } = await startLocalDashboard(() => reports, { port: opts.port, version: VERSION });
+    process.stdout.write(`prlock dashboard running at ${url} (press Ctrl+C to stop)\n`);
+    await new Promise(() => {});
+  }
+  return failed ? 1 : 0;
 }
 
 main()

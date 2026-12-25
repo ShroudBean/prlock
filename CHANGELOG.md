@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-25
+
+### Added
+- **Continuous monitoring, webhooks & auto-fix PRs (`src/watch.js`):** `--init-watch` scaffolds `.github/workflows/prlock-watch.yml` (daily cron + PR/push + SARIF upload to GitHub Security tab), `--webhook <url>` sends Slack/Discord/JSON alerts when findings meet `--fail-on`, and `--open-fix-pr` (with `--dry-run`) creates a branch, updates `package.json`, and opens a GitHub Pull Request via REST API.
+- **Redacted secret scanner (`src/secrets.js`, `--scan-secrets`, `PRL041`):** scans source/config files for AWS, GitHub, OpenAI, Anthropic, Slack, Stripe, Google keys, and PEM private keys — always masking values (`AKIA****ABCD`).
+- **Direct OCI/Docker Registry v2 image puller (`src/registry.js`, `--image <ref>`):** pulls public image manifests & layers directly via `fetch` (no Docker daemon required, bounded to 120 MB) into the zero-dep APK/DPKG OS-layer scanner.
+- **Docker Compose & AWS CloudFormation IaC (`src/iac.js`, `PRL040`):** detects privileged/host namespaces, `docker.sock` mounts, exposed DB/SSH ports, public S3 ACLs, `0.0.0.0/0` ingress, and disabled encryption.
+- **Dynamic sandbox behavior probe (`src/sandbox-probe.cjs`, `--sandbox-trace <script>`):** preloads a spy inside a hardened, network-disabled, read-only container logging attempted sensitive file reads, child-process spawns, network connects, and DNS lookups as `PRL039`.
+- **Loopback-only local dashboard server (`src/server.js`, `--serve [--port 4321]`):** binds strictly to `127.0.0.1`, serving the HTML report with `/api/report` and `POST /api/rescan`.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
