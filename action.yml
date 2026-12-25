@@ -1,5 +1,5 @@
 name: prlock
-description: Zero-dependency lockfile PR risk auditor for npm, pnpm, Cargo, and uv.
+description: Zero-dependency, offline-first supply-chain security CLI combining lockfile diffing, provenance policy, OSV/KEV/EPSS, license gating, typosquat/code behavior checks, IaC checks, and CycloneDX SBOMs.
 author: Avinash Poudel
 
 branding:
@@ -16,11 +16,15 @@ inputs:
     required: false
     default: 'HEAD'
   format:
-    description: Output format (text, markdown, json, sarif).
+    description: Output format (text, markdown, json, sarif, cyclonedx).
     required: false
     default: 'markdown'
   output:
     description: Optional file path to write the report to.
+    required: false
+    default: ''
+  sbom:
+    description: Optional file path to also write a CycloneDX 1.5 SBOM JSON.
     required: false
     default: ''
   fail-on:
@@ -29,6 +33,34 @@ inputs:
     default: 'high'
   allow-host:
     description: Additional allowed registry hosts (comma-separated).
+    required: false
+    default: ''
+  allowed-schemes:
+    description: Allowed non-git URL schemes (comma-separated, e.g. https).
+    required: false
+    default: ''
+  strict-registry:
+    description: Reject any registry host outside default + allow-host.
+    required: false
+    default: 'false'
+  block-git:
+    description: Flag all git dependencies.
+    required: false
+    default: 'false'
+  block-local:
+    description: Flag all local filesystem/workspace dependencies.
+    required: false
+    default: 'false'
+  deny-pkg:
+    description: Denied package names or prefix globs (comma-separated).
+    required: false
+    default: ''
+  deny-license:
+    description: Denied SPDX licenses (comma-separated).
+    required: false
+    default: ''
+  allow-license:
+    description: Allowed SPDX licenses (comma-separated).
     required: false
     default: ''
   ignore:
@@ -41,6 +73,38 @@ inputs:
     default: ''
   audit:
     description: Set to 'true' to audit current lockfiles instead of diffing git refs.
+    required: false
+    default: 'false'
+  all:
+    description: Enable lockfile + typosquat + code behavior + IaC scanning (offline).
+    required: false
+    default: 'false'
+  only-new:
+    description: In diff mode, only evaluate OSV/license/code/typosquat on added/changed packages.
+    required: false
+    default: 'false'
+  osv:
+    description: Query live api.osv.dev for CVEs and MAL- advisories.
+    required: false
+    default: 'false'
+  osv-db:
+    description: Path to offline OSV JSON file or directory.
+    required: false
+    default: ''
+  enrich:
+    description: Enrich CVEs with live CISA KEV and FIRST EPSS.
+    required: false
+    default: 'false'
+  typosquat:
+    description: Check package names for probable typosquatting.
+    required: false
+    default: 'false'
+  scan-code:
+    description: Statically inspect installed node_modules code and install scripts.
+    required: false
+    default: 'false'
+  scan-iac:
+    description: Scan Dockerfiles and .github/workflows/*.yml|yaml.
     required: false
     default: 'false'
 
@@ -60,23 +124,58 @@ runs:
         INPUT_HEAD: ${{ inputs.head }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_SBOM: ${{ inputs.sbom }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_ALLOW_HOST: ${{ inputs.allow-host }}
+        INPUT_ALLOWED_SCHEMES: ${{ inputs.allowed-schemes }}
+        INPUT_STRICT_REGISTRY: ${{ inputs.strict-registry }}
+        INPUT_BLOCK_GIT: ${{ inputs.block-git }}
+        INPUT_BLOCK_LOCAL: ${{ inputs.block-local }}
+        INPUT_DENY_PKG: ${{ inputs.deny-pkg }}
+        INPUT_DENY_LICENSE: ${{ inputs.deny-license }}
+        INPUT_ALLOW_LICENSE: ${{ inputs.allow-license }}
         INPUT_IGNORE: ${{ inputs.ignore }}
         INPUT_IGNORE_PKG: ${{ inputs.ignore-pkg }}
         INPUT_AUDIT: ${{ inputs.audit }}
+        INPUT_ALL: ${{ inputs.all }}
+        INPUT_ONLY_NEW: ${{ inputs.only-new }}
+        INPUT_OSV: ${{ inputs.osv }}
+        INPUT_OSV_DB: ${{ inputs.osv-db }}
+        INPUT_ENRICH: ${{ inputs.enrich }}
+        INPUT_TYPOSQUAT: ${{ inputs.typosquat }}
+        INPUT_SCAN_CODE: ${{ inputs.scan-code }}
+        INPUT_SCAN_IAC: ${{ inputs.scan-iac }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         args=(--format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON")
         if [ "$INPUT_AUDIT" = "true" ]; then
           args+=(--audit)
+        elif [ "$INPUT_ALL" = "true" ]; then
+          args+=(--all)
+          if [ -n "$INPUT_BASE" ]; then args+=(--base "$INPUT_BASE"); fi
+          if [ -n "$INPUT_HEAD" ]; then args+=(--head "$INPUT_HEAD"); fi
         else
           if [ -n "$INPUT_BASE" ]; then args+=(--base "$INPUT_BASE"); fi
           if [ -n "$INPUT_HEAD" ]; then args+=(--head "$INPUT_HEAD"); fi
         fi
+        if [ "$INPUT_ONLY_NEW" = "true" ]; then args+=(--only-new); fi
+        if [ "$INPUT_STRICT_REGISTRY" = "true" ]; then args+=(--strict-registry); fi
+        if [ "$INPUT_BLOCK_GIT" = "true" ]; then args+=(--block-git); fi
+        if [ "$INPUT_BLOCK_LOCAL" = "true" ]; then args+=(--block-local); fi
+        if [ "$INPUT_OSV" = "true" ]; then args+=(--osv); fi
+        if [ "$INPUT_ENRICH" = "true" ]; then args+=(--enrich); fi
+        if [ "$INPUT_TYPOSQUAT" = "true" ]; then args+=(--typosquat); fi
+        if [ "$INPUT_SCAN_CODE" = "true" ]; then args+=(--scan-code); fi
+        if [ "$INPUT_SCAN_IAC" = "true" ]; then args+=(--scan-iac); fi
         if [ -n "$INPUT_ALLOW_HOST" ]; then args+=(--allow-host "$INPUT_ALLOW_HOST"); fi
+        if [ -n "$INPUT_ALLOWED_SCHEMES" ]; then args+=(--allowed-schemes "$INPUT_ALLOWED_SCHEMES"); fi
+        if [ -n "$INPUT_DENY_PKG" ]; then args+=(--deny-pkg "$INPUT_DENY_PKG"); fi
+        if [ -n "$INPUT_DENY_LICENSE" ]; then args+=(--deny-license "$INPUT_DENY_LICENSE"); fi
+        if [ -n "$INPUT_ALLOW_LICENSE" ]; then args+=(--allow-license "$INPUT_ALLOW_LICENSE"); fi
         if [ -n "$INPUT_IGNORE" ]; then args+=(--ignore "$INPUT_IGNORE"); fi
         if [ -n "$INPUT_IGNORE_PKG" ]; then args+=(--ignore-pkg "$INPUT_IGNORE_PKG"); fi
+        if [ -n "$INPUT_OSV_DB" ]; then args+=(--osv-db "$INPUT_OSV_DB"); fi
+        if [ -n "$INPUT_SBOM" ]; then args+=(--sbom "$INPUT_SBOM"); fi
 
         out_file="$INPUT_OUTPUT"
         if [ -z "$out_file" ] && [ "$INPUT_FORMAT" = "markdown" ]; then
