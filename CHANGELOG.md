@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-25
+
+### Added
+- **JS lexical tokenizer & AST-level indirection analyzer (`src/ast.js`, `PRL033`):** comment/string/regex-aware JS lexer detecting aliased dangerous globals (`const e = eval; e(x)`), destructured global aliases, computed member calls on global containers (`globalThis[k]()`), and dynamic non-literal `import(expr)`.
+- **Registry reputation & ownership signals (`src/reputation.js`, `PRL034`–`PRL035`):** offline `--reputation-file` or opt-in live `--reputation` querying npm, PyPI, and crates.io for newly created packages (`< 14 days`), deprecated/yanked versions, missing repo metadata, and 7-day publish spikes.
+- **OCI/Docker image OS-layer scanner (`src/image.js`, `--image-tar`):** pure-JS POSIX `ustar` tar reader + built-in `node:zlib` inspecting `docker save` / OCI tarballs (handling `.wh.` whiteouts and `/etc/os-release`) for **Alpine APK** and **Debian/Ubuntu DPKG** packages with OSV scanning and `pkg:apk`/`pkg:deb` CycloneDX purls.
+- **Terraform, Kubernetes & Helm IaC scanning (`src/iac.js`, `PRL036`–`PRL038`):** detects public `0.0.0.0/0` SSH/RDP/DB ingress, disabled encryption, public S3 ACLs, wildcard IAM, hardcoded secrets, privileged containers, host namespaces, root execution, privilege escalation, and unpinned images.
+- **Static reachability, fix plans & compliance mapping (`src/reachability.js`):** `--reachability` / `--only-reachable` source import mapping (JS/TS/Python/Go/Rust), `--fix-plan <file>` and opt-in `--apply-fixes` (`package.json`), and `--compliance <soc2|iso27001|nist>` control reports.
+- **Opt-in hardened container sandbox (`src/sandbox.js`, `--sandbox`, `PRL039`):** strictly isolated `--network=none --read-only --cap-drop=ALL --user=65534:65534` dry-run via Docker/Podman when installed; refuses to execute untrusted packages on the host.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

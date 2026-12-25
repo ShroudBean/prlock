@@ -83,6 +83,13 @@ npx prlock --scan-iac --recursive
 | `PRL030` | `high` | Obfuscated sensitive API or URL | Static JS deobfuscation revealed hidden `eval`, `Function`, `child_process`, secret env access, credential paths, webhooks, or `curl \| sh`. |
 | `PRL031` | `high` | Suspicious Python package behavior | `setup.py` `cmdclass` hooks, encoded `exec`/`eval`, downloader subprocesses, or credential + network exfil in Python source. |
 | `PRL032` | `high` | Suspicious Rust build script or proc-macro | Cargo `build.rs` or proc-macro crate spawns shell/downloader commands or combines credential/env access with outbound network calls. |
+| `PRL033` | `high` | JS AST risky indirection | Lexical JS analysis caught aliased dangerous globals (`const e = eval`), computed global calls (`globalThis[k]()`), or dynamic non-literal `import()`. |
+| `PRL034` | `medium` | Low-reputation or newly published package | Package is `< 14 days` old, deprecated/yanked, or missing repository metadata (`--reputation` / `--reputation-file`). |
+| `PRL035` | `high` | Maintainer change or publish spike | Maintainer turnover or `>= 10` releases in the past 7 days. |
+| `PRL036` | `high` | Terraform security misconfiguration | Public `0.0.0.0/0` SSH/RDP/DB ingress, disabled encryption, public S3 ACL, wildcard IAM `*`, or hardcoded secrets in `.tf`. |
+| `PRL037` | `high` | Kubernetes security misconfiguration | `privileged`, `hostNetwork`, `hostPID`, `allowPrivilegeEscalation`, `runAsUser: 0`, unpinned image, or plaintext secret env in K8s YAML. |
+| `PRL038` | `high` | Helm chart security misconfiguration | Same checks across `Chart.yaml` + `templates/` and `values*.yaml`. |
+| `PRL039` | `critical` | Sandbox execution anomaly | Hardened Docker/Podman offline dry-run failed (`--sandbox`). |
 
 ### Policy gating (`dependency-review`)
 | ID | Severity | Title | What it detects |
@@ -133,7 +140,16 @@ npx prlock --scan-iac --recursive
 | `--epss-file <file>` | Offline FIRST EPSS CSV or JSON file. |
 | `--typosquat` | Check package names for probable typosquatting. |
 | `--scan-code` | Statically inspect installed `node_modules` code and lifecycle scripts. |
-| `--scan-iac` | Scan Dockerfiles and `.github/workflows/*.yml\|yaml`. |
+| `--scan-iac` | Scan Dockerfiles, GitHub Actions, Terraform (`.tf`), Kubernetes manifests, and Helm charts. |
+| `--image-tar <file.tar>` | Scan Docker/OCI image tarball OS layers (**Alpine APK** and **Debian/Ubuntu DPKG**). |
+| `--reputation` | Query live npm/PyPI/crates.io registry metadata for age, yanked/deprecated, and publish spikes (opt-in network). |
+| `--reputation-file <file>` | Offline registry reputation JSON snapshot. |
+| `--reachability` | Classify OSV findings as `direct` vs `transitive` from JS/TS/Python/Go/Rust imports. |
+| `--only-reachable` | Keep only directly imported OSV `PRL013` findings. |
+| `--fix-plan <file>` | Write concrete per-ecosystem upgrade commands JSON to `<file>`. |
+| `--apply-fixes` | Apply safe direct upgrades to `package.json` (never runs install automatically). |
+| `--compliance <fw>` | Map findings to `soc2`, `iso27001`, or `nist` controls (`--compliance-out <file>` to save JSON). |
+| `--sandbox` | Run hardened offline Docker/Podman dry-run (refuses host execution if unavailable). |
 | `--ignore <rule>` / `--ignore-pkg <name>` | Ignore specific rule IDs or package names. |
 | `--config <file>` | Explicit config path (defaults to `.prlockrc.json`). |
 | `--recursive` | Discover lockfiles and Dockerfiles in subdirectories. |
@@ -207,7 +223,7 @@ Full TypeScript declarations are bundled in `index.d.ts`, exporting lockfile par
 
 ## Honest Scope & Limitations
 
-- **Zero-dependency design means no container image OS-layer unpacking:** `prlock` scans lockfiles, installed `node_modules` JS source, Dockerfiles, and GitHub Actions workflows — it does **not** pull or unpack OCI container images or scan Alpine/Debian/RHEL OS packages (use Trivy or Grype for OS-layer image scanning).
+- **Zero-dependency CLI boundaries (honest):** `prlock v0.4.0` scans **OCI/Docker tarballs** for Alpine APK and Debian/Ubuntu DPKG OS packages, Terraform/Kubernetes/Helm IaC, JS AST indirection, registry reputation, reachability, fix plans, compliance controls, and optional hardened Docker/Podman dry-runs — it does **not** include RPM BerkeleyDB/SQLite parsing, a hosted multi-tenant SaaS server (SSO/RBAC/Jira/Slack), or commercial 24/7 SLAs (export `--format sarif` for GitHub Security tab or `--format cyclonedx` for Dependency-Track).
 - **Heuristic behavior analysis vs hosted threat intel:** `--scan-code` and `--typosquat` run fast static checks locally without any account or telemetry, which catches common malicious patterns but cannot replace dynamic sandboxing or full-registry graph analysis.
 - **Installed source scanning scope:** `--scan-code` statically inspects JS `node_modules/`, Python `.venv`/`venv` site-packages (and local `setup.py`), and Rust cached crates under `$CARGO_HOME/registry/src` (`build.rs` and proc-macros). Go module source scanning is not yet implemented.
 - **License coverage:** reads `license` from `package-lock.json` v2/v3, installed JS `package.json`, Python `.dist-info/METADATA`, and Rust `Cargo.toml` when `--scan-code` runs.
