@@ -1,7 +1,7 @@
 {
   "name": "prlock",
-  "version": "0.1.1",
-  "description": "Zero-dependency lockfile PR risk auditor for npm, pnpm, Cargo, and uv. Turns massive lockfile diffs into concise supply-chain risk reports.",
+  "version": "0.2.0",
+  "description": "Zero-dependency, offline-first supply-chain security CLI for npm, pnpm, Cargo, and uv. Combines lockfile diffing, lockfile-lint provenance policy, OSV/MAL/KEV/EPSS scanning, license gating, typosquat/code behavior checks, Dockerfile/Actions IaC checks, and CycloneDX SBOM export.",
   "author": "Avinash Poudel",
   "type": "module",
   "license": "MIT",

@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-25
+
+### Added
+- **OSV-Scanner module (`src/osv.js`):** offline local OSV JSON DB scanning (`--osv-db`) and opt-in live `api.osv.dev` batch lookups (`--osv` / `--online`), detecting both CVEs (`PRL013`) and `MAL-` malicious packages (`PRL012`), plus **CISA KEV** and **FIRST EPSS** enrichment (offline `--kev-file` / `--epss-file` or live `--enrich`).
+- **Socket-style behavior & typosquat module (`src/behavior.js`):** built-in popular-package typosquatting detection across npm, Cargo, and PyPI (`PRL014`) and static, non-executing `node_modules` inspection (`--scan-code`) for suspicious lifecycle scripts (`PRL015`), env/credential exfiltration combos (`PRL016`), dynamic exec/obfuscation (`PRL017`), and raw IP/webhook endpoints (`PRL018`), while enriching SPDX licenses from installed `package.json`.
+- **Policy gating (`lockfile-lint` & `dependency-review`):** `--allowed-schemes`, `--strict-registry`, `--block-git`, `--block-local`, `--only-new` diff scoping, SPDX expression-aware `--deny-license` / `--allow-license` (`PRL019`), and `--deny-pkg` glob gating (`PRL029`). Preserves `license` from `package-lock.json` v2/v3.
+- **Trivy-style IaC scanner (`src/iac.js`):** scans `Dockerfile` (multi-stage aware, `PRL020`–`PRL024`) and `.github/workflows/*.yml|yaml` (SHA pinning, `curl | sh`, `pull_request_target` head checkout, `write-all`, `PRL025`–`PRL028`).
+- **CycloneDX 1.5 SBOM export (`src/sbom.js`):** `--format cyclonedx` and `--sbom <file>` with spec-compliant `purl`s, converted SRI/hex hashes, licenses, and KEV/EPSS-enriched vulnerabilities.
+- **Unified `--all` flag** (offline by default: lockfile + typosquat + `--scan-code` + `--scan-iac`), updated `action.yml` inputs, SARIF line-number support, TypeScript declarations, and unit/CLI integration tests.
+
 ## [0.1.1] - 2026-12-25
 
 ### Fixed

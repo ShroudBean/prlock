@@ -5,14 +5,18 @@
 [![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](./package.json)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-Zero-dependency lockfile PR risk auditor for **npm**, **pnpm**, **Cargo**, and **uv**.
+Zero-dependency, offline-first supply-chain security CLI for **npm**, **pnpm**, **Cargo**, and **uv**.
 
-Turns 10,000-line lockfile diffs into a concise, deterministic supply-chain risk report—locally, in CI, in GitHub PR summaries, or as **SARIF 2.1.0**.
+Unifies the core workflows of five separate tools inside one auditable, zero-runtime-dependency package:
 
-- **Zero runtime dependencies** — tiny, instant, offline-first, and auditable.
-- **4 ecosystems, 1 CLI** — `package-lock.json` (v1/v2/v3), `npm-shrinkwrap.json`, `pnpm-lock.yaml` (v6/v9/v13 multi-doc), `Cargo.lock` (v3/v4), and `uv.lock`.
-- **Actionable signal, low noise** — catches same-version integrity changes, new install scripts, registry host switches, weakened/removed hashes, unpinned git refs, downgrades, and leaked URL credentials.
-- **Secret-safe** — automatically redacts embedded userinfo and token query parameters before printing.
+- **Lockfile diff & risk audit** (`PRL001`–`PRL011`) — same-version integrity tampering, new install scripts, registry host switches, weakened/removed hashes, downgrades, major jumps, unpinned git refs, and redacted URL credentials.
+- **`lockfile-lint`-style provenance policy** — `--allow-host`, `--allowed-schemes`, `--strict-registry`, `--block-git`, `--block-local`.
+- **GitHub `dependency-review-action`-style PR gating** — `--only-new` diff scoping, SPDX `--deny-license` / `--allow-license`, and `--deny-pkg` (supports globs like `@evil/*`).
+- **OSV-Scanner-style CVE & `MAL-` malware scanning** — offline `--osv-db <file|dir>` or opt-in live `--osv` against `api.osv.dev`, plus **CISA KEV** and **FIRST EPSS** enrichment (`--kev-file` / `--epss-file` offline, or `--enrich` / `--online` live).
+- **Socket-style behavior & typosquat detection** — built-in popular-package typosquatting (`--typosquat`) and static `node_modules` inspection (`--scan-code`, never executes code) for risky install scripts, env/credential exfiltration combos, obfuscation/eval, and raw IP/webhook endpoints.
+- **Trivy-style IaC checks & CycloneDX 1.5 SBOM export** — Dockerfile & GitHub Actions hardening (`--scan-iac`, including SHA-pinning checks), plus `--format cyclonedx` / `--sbom <file>` with `purl`, hashes, licenses, and KEV/EPSS-enriched vulnerabilities.
+
+> **Offline by default:** `prlock` makes **zero network requests** unless you explicitly pass `--osv`, `--enrich`, or `--online`.
 
 ---
 
@@ -25,49 +29,76 @@ npx prlock
 # Explicit git range (CI / PR review)
 npx prlock --base origin/main --head HEAD
 
-# Compare two files outside git
-npx prlock --from old-package-lock.json --to new-package-lock.json
+# Full offline suite: lockfile + typosquat + node_modules code scan + Dockerfile/Actions IaC
+npx prlock --all
 
-# Audit a lockfile baseline (no diff required)
-npx prlock --audit Cargo.lock
+# Add live OSV CVE/MAL- lookup + CISA KEV + FIRST EPSS + CycloneDX SBOM
+npx prlock --all --online --sbom sbom.cdx.json
+
+# Fully air-gapped OSV + KEV + EPSS scan
+npx prlock --audit --osv-db ./osv-db --kev-file ./kev.json --epss-file ./epss.csv
+
+# Policy gating on newly added/changed PR packages only
+npx prlock --base origin/main --head HEAD --only-new --deny-license GPL-3.0-only,AGPL-3.0-only --deny-pkg "@evil/*"
+
+# Standalone Dockerfile & GitHub Actions scan (works outside git)
+npx prlock --scan-iac --recursive
 ```
 
 > **Node requirement:** Node.js `>= 18.0.0`
 
-### Example output
-
-```text
-package-lock.json [origin/main -> HEAD]
-  Packages: +3 added, -1 removed, ↑2 upgraded, ↓1 downgraded, +1 duplicate, ~2 modified, 0 unchanged
-  Risks: 16 (2 critical, 10 high, 3 medium, 1 low)
-
-  CRITICAL PRL001  express@4.19.2 kept the same version but its integrity hash changed.
-           Hint: Verify the tarball against the official registry; same-version hash changes signal republishing or tampering.
-  CRITICAL PRL001  lodash@4.17.21 kept the same version but its integrity hash changed.
-           Hint: Verify the tarball against the official registry; same-version hash changes signal republishing or tampering.
-  HIGH     PRL002  express (4.19.2 -> 4.19.2) newly enabled install/build scripts.
-           Hint: Review the added preinstall/install/postinstall scripts in the new version before merging.
-  HIGH     PRL003  express switched source host from "registry.npmjs.org" to "evil.example.com".
-           Hint: Confirm this registry change is intentional and not caused by a stray .npmrc or dependency confusion.
-```
-
 ---
 
-## Rules
+## Rules (`PRL001`–`PRL029`)
 
+### Lockfile diff & provenance
 | ID | Severity | Title | What it detects |
 | :--- | :--- | :--- | :--- |
-| `PRL001` | `critical` | Same-version integrity change | Package kept the exact same version while its hash changed (for `uv.lock`, checks per-artifact hashes so adding a platform wheel does not false-positive). |
-| `PRL002` | `high` | New install script | Package added or changed to `hasInstallScript: true` (npm) or `requiresBuild: true` (pnpm). |
-| `PRL003` | `high` | Registry or source host changed | Package switched download host or source type (e.g., registry → custom mirror or git). |
-| `PRL004` | `high` | Insecure or non-registry source | Plaintext `http://` (non-localhost), direct tarball URL outside allowed hosts, or local filesystem path. |
-| `PRL005` | `high` | Integrity hash removed or weakened | Cryptographic hash dropped or downgraded (e.g., `sha512` → `sha1`). |
-| `PRL011` | `high` | Embedded credential in resolved URL | Resolved URL contains `user:pass@` or a secret-like query parameter (`token`, `api_key`, etc.). Always redacted in output. |
+| `PRL001` | `critical` | Same-version integrity change | Package kept the same version while its integrity hash changed (per-artifact aware for `uv.lock`). |
+| `PRL002` | `high` | New install script | Package enables `hasInstallScript` (npm) or `requiresBuild` (pnpm). |
+| `PRL003` | `high` | Registry or source host changed | Download host or source type switched compared to base lockfile. |
+| `PRL004` | `high` | Insecure or non-registry source | Plaintext `http://`, direct tarball outside allowed hosts, or blocked host/scheme/git/local source. |
+| `PRL005` | `high` | Integrity hash removed or weakened | Cryptographic hash dropped or downgraded (e.g. `sha512` → `sha1`). |
 | `PRL006` | `medium` | Package downgraded | Package moved to an older version (semver and PEP 440 aware). |
 | `PRL007` | `medium` | Major version jump | Package jumped across major versions. |
-| `PRL008` | `medium` | Missing integrity hash | Non-local, non-git package has no cryptographic hash or checksum. |
+| `PRL008` | `medium` | Missing integrity hash | Non-local, non-git entry lacks a checksum. |
+| `PRL009` | `low` | Duplicate version introduced | Extra version of an already-present package. |
 | `PRL010` | `medium` | Unpinned git dependency | Git dependency uses a mutable branch/tag instead of a full commit SHA. |
-| `PRL009` | `low` | Duplicate version introduced | Adds an extra version of an already-present package. |
+| `PRL011` | `high` | Embedded credential in resolved URL | Userinfo or token-like query parameter in resolved URL (always redacted). |
+
+### OSV-Scanner / KEV / EPSS
+| ID | Severity | Title | What it detects |
+| :--- | :--- | :--- | :--- |
+| `PRL012` | `critical` | Known malicious package | Matches a `MAL-` malware advisory in OSV (live or offline DB). |
+| `PRL013` | `high`* | Known vulnerability (OSV/CVE) | Matches a known OSV advisory; severity follows advisory and auto-elevates to `critical` if listed in CISA KEV. |
+
+### Socket-style typosquat & code behavior (`node_modules`, static only)
+| ID | Severity | Title | What it detects |
+| :--- | :--- | :--- | :--- |
+| `PRL014` | `medium` | Potential typosquatting | Unscoped name closely resembles a popular npm, Cargo, or PyPI package. |
+| `PRL015` | `high` | Suspicious install script | Lifecycle script uses `curl \| sh`, encoded PowerShell, inline `node -e` network/exec, or credential paths. |
+| `PRL016` | `critical` | Potential secret exfiltration | Same JS file reads env/credential paths and performs outbound network calls. |
+| `PRL017` | `high` | Dynamic execution or obfuscation | `eval`/`Function` paired with decoding, long hex/unicode escape blobs, or obfuscated install scripts. |
+| `PRL018` | `medium` | Raw IP or webhook endpoint | Hardcoded public IPv4 URL or webhook/pastebin-style exfil host. |
+
+### Policy gating (`dependency-review`)
+| ID | Severity | Title | What it detects |
+| :--- | :--- | :--- | :--- |
+| `PRL019` | `high` | Disallowed package license | SPDX expression violates `--deny-license` or `--allow-license` (dual-license `OR` aware). |
+| `PRL029` | `critical` | Denied package policy violation | Package matches `--deny-pkg` (exact name or prefix glob like `@evil/*`). |
+
+### Trivy-style IaC & CI hardening (`Dockerfile`, `.github/workflows/*.yml`)
+| ID | Severity | Title | What it detects |
+| :--- | :--- | :--- | :--- |
+| `PRL020` | `medium` | Container runs as root | Final Dockerfile stage has no non-root `USER`. |
+| `PRL021` | `medium` | Unpinned container base image | `FROM` uses `:latest` or omits tag and digest. |
+| `PRL022` | `high` | Remote script piped to shell in Dockerfile | `RUN` pipes `curl`/`wget` directly into a shell. |
+| `PRL023` | `high` | Secret-like ENV or ARG in Dockerfile | `ENV`/`ARG` key looks like a password/token/API key. |
+| `PRL024` | `medium` | Remote URL used with ADD in Dockerfile | `ADD` fetches an unverified remote HTTP/HTTPS URL. |
+| `PRL025` | `high` | Unpinned GitHub Action reference | `uses:` references a mutable tag/branch instead of a 40-char commit SHA or `@sha256:` digest. |
+| `PRL026` | `high` | Remote script piped to shell in workflow | `run:` pipes `curl`/`wget` directly into a shell. |
+| `PRL027` | `critical` | Unsafe `pull_request_target` checkout | Checks out untrusted PR head ref/SHA inside `pull_request_target`. |
+| `PRL028` | `high` | Overly broad workflow permissions | Grants `permissions: write-all`. |
 
 ---
 
@@ -75,21 +106,37 @@ package-lock.json [origin/main -> HEAD]
 
 | Option | Description |
 | :--- | :--- |
-| `--base <ref>` | Git base ref to compare against (auto-detected if omitted). |
-| `--head <ref>` | Git head ref (defaults to working tree if dirty, otherwise `HEAD`). |
-| `--from <file>` / `--to <file>` | Compare two explicit lockfile paths without git. |
+| `--base <ref>` / `--head <ref>` | Git refs to diff (auto-detected if omitted). |
+| `--from <file>` / `--to <file>` | Compare explicit lockfiles without git. |
 | `--audit [file...]` | Audit current lockfile snapshot(s) without diffing. |
-| `--format <fmt>` | `text` (default), `markdown`, `json`, or `sarif` (SARIF 2.1.0). |
-| `--output <file>` | Write formatted output to a file instead of stdout. |
+| `--all` | Run lockfile + typosquat + `--scan-code` + `--scan-iac` (stays offline). |
+| `--only-new` | In diff mode, only check added/changed packages for OSV/license/code/typosquat. |
+| `--format <fmt>` | `text` (default), `markdown`, `json`, `sarif` (2.1.0), or `cyclonedx` (1.5). |
+| `--output <file>` | Write formatted report to a file. |
+| `--sbom <file>` | Write a CycloneDX 1.5 SBOM alongside the primary report. |
 | `--fail-on <sev>` | Exit `1` on `>=` severity: `critical`, `high` (default), `medium`, `low`, or `none`. |
 | `--allow-host <host>` | Extra trusted registry host (repeatable or comma-separated). |
-| `--ignore <rule>` | Rule ID(s) to ignore, e.g. `PRL007,PRL009`. |
-| `--ignore-pkg <name>` | Package name(s) to ignore. |
-| `--config <file>` | Explicit config file path (defaults to `.prlockrc.json`). |
-| `--recursive` | Discover lockfiles in subdirectories during `--audit`. |
+| `--allowed-schemes <list>` | Restrict non-git URL schemes (e.g. `https`). |
+| `--strict-registry` | Reject any registry host outside default + `--allow-host`. |
+| `--block-git` / `--block-local` | Reject git or local filesystem dependencies. |
+| `--deny-pkg <pat>` | Block package names or prefix globs (e.g. `@evil/*`). |
+| `--deny-license <spdx>` | Block listed SPDX licenses. |
+| `--allow-license <spdx>` | Allow only listed SPDX licenses. |
+| `--osv` | Query live `api.osv.dev` for CVEs & `MAL-` advisories (opt-in network). |
+| `--osv-db <path>` | Scan offline against local OSV JSON file or directory. |
+| `--enrich` | Enrich CVEs with live CISA KEV & FIRST EPSS (opt-in network). |
+| `--online` | Shorthand for `--osv --enrich`. |
+| `--kev-file <file>` | Offline CISA KEV JSON file. |
+| `--epss-file <file>` | Offline FIRST EPSS CSV or JSON file. |
+| `--typosquat` | Check package names for probable typosquatting. |
+| `--scan-code` | Statically inspect installed `node_modules` code and lifecycle scripts. |
+| `--scan-iac` | Scan Dockerfiles and `.github/workflows/*.yml\|yaml`. |
+| `--ignore <rule>` / `--ignore-pkg <name>` | Ignore specific rule IDs or package names. |
+| `--config <file>` | Explicit config path (defaults to `.prlockrc.json`). |
+| `--recursive` | Discover lockfiles and Dockerfiles in subdirectories. |
 | `--no-color` | Disable ANSI colors (`NO_COLOR` is also respected). |
 
-**Exit codes:** `0` pass, `1` finding met `--fail-on` threshold, `2` invalid usage/parse/git error.
+**Exit codes:** `0` pass, `1` finding met `--fail-on` threshold, `2` invalid usage/parse/git/network error.
 
 ---
 
@@ -99,9 +146,17 @@ package-lock.json [origin/main -> HEAD]
 {
   "failOn": "high",
   "format": "text",
-  "allowedHosts": ["npm.pkg.github.com", "packages.internal.example"],
+  "allowedHosts": ["npm.pkg.github.com"],
+  "allowedSchemes": ["https"],
+  "strictRegistry": true,
+  "blockGit": false,
+  "denyPackages": ["@evil/*"],
+  "denyLicenses": ["GPL-3.0-only", "AGPL-3.0-only"],
   "ignoreRules": ["PRL007", "PRL009"],
-  "ignorePackages": ["internal-tooling"]
+  "ignorePackages": ["internal-tooling"],
+  "typosquat": true,
+  "scanCode": true,
+  "scanIac": true
 }
 ```
 
@@ -109,77 +164,58 @@ package-lock.json [origin/main -> HEAD]
 
 ## GitHub Actions
 
-### Drop-in PR check (Step Summary + failure gate)
+Pin actions to full commit SHAs in production workflows.
 
 ```yaml
-name: Lockfile Risk Check
+name: Supply-Chain Security
 on:
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   prlock:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@<40-char-sha> # v4
         with:
           fetch-depth: 0
-      - uses: ShroudBean/prlock@v0.1.0
+      - uses: ShroudBean/prlock@<40-char-sha> # v0.2.0
         with:
           base: origin/${{ github.base_ref }}
           head: HEAD
+          all: 'true'
+          osv: 'true'
+          enrich: 'true'
+          only-new: 'true'
+          sbom: sbom.cdx.json
           format: markdown
           fail-on: high
-```
-
-### Upload SARIF 2.1.0 to GitHub Code Scanning
-
-```yaml
-      - uses: ShroudBean/prlock@v0.1.0
-        with:
-          base: origin/${{ github.base_ref }}
-          head: HEAD
-          format: sarif
-          output: prlock.sarif
-          fail-on: none
-      - uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: prlock.sarif
 ```
 
 ---
 
 ## Programmatic API
 
-Full TypeScript declarations are bundled in `index.d.ts`.
-
-```js
-import { parseLockfile, diffLockfiles, formatMarkdown, shouldFail } from 'prlock';
-
-const before = parseLockfile(oldContent, 'package-lock.json');
-const after = parseLockfile(newContent, 'package-lock.json');
-const report = diffLockfiles(before, after, { file: 'package-lock.json' });
-
-console.log(formatMarkdown([report]));
-if (shouldFail([report], 'high')) process.exit(1);
-```
+Full TypeScript declarations are bundled in `index.d.ts`, exporting lockfile parsing (`parseLockfile`), diff/audit (`diffLockfiles`, `auditLockfile`, `checkPolicyRisks`), OSV/KEV/EPSS (`loadOsvDatabase`, `queryOsvOffline`, `queryOsvOnline`, `buildOsvFindings`), behavior (`detectTyposquat`, `scanInstalledPackages`), IaC (`scanDockerfile`, `scanWorkflow`, `scanIacWorkspace`), CycloneDX SBOM (`buildPurl`, `buildCycloneDxSbom`), and formatters (`formatReport`, `formatText`, `formatMarkdown`, `formatJson`, `formatSarif`).
 
 ---
 
-## Development & Publishing
+## Honest Scope & Limitations
+
+- **Zero-dependency design means no container image OS-layer unpacking:** `prlock` scans lockfiles, installed `node_modules` JS source, Dockerfiles, and GitHub Actions workflows — it does **not** pull or unpack OCI container images or scan Alpine/Debian/RHEL OS packages (use Trivy or Grype for OS-layer image scanning).
+- **Heuristic behavior analysis vs hosted threat intel:** `--scan-code` and `--typosquat` run fast static checks locally without any account or telemetry, which catches common malicious patterns but cannot replace dynamic sandboxing or full-registry graph analysis.
+- **Installed JS code only:** `--scan-code` inspects `node_modules/` for npm/pnpm; Cargo/uv source scanning is not yet implemented.
+- **License coverage:** license policy reads `license` directly from `package-lock.json` v2/v3 and from installed `node_modules/<pkg>/package.json` when `--scan-code` is enabled; `Cargo.lock` and `uv.lock` do not store licenses.
+- **Supported lockfiles:** `package-lock.json` (v1/v2/v3), `npm-shrinkwrap.json`, `pnpm-lock.yaml` (v6/v9/v13 multi-doc), `Cargo.lock` (v3/v4), and `uv.lock` (`yarn.lock` not yet supported).
+
+## Development
 
 ```bash
 npm test
 npm run pack:check
 ```
-
-Before publishing to npm:
-1. Run `npm login` and `npm publish --access public` (or push a `v0.1.0` tag after configuring `NPM_TOKEN` for `.github/workflows/publish.yml`).
-
-## Limitations
-
-- `prlock` performs static, offline diff and policy checks on lockfile metadata. It does **not** fetch remote advisories (pair it with `npm audit`, `cargo audit`, `pip-audit`, or OSV-Scanner for CVE lookup).
-- For `pnpm-lock.yaml`, install-script detection relies on `requiresBuild` / `hasInstallScript` fields when recorded in the lockfile.
-- Does not yet parse Yarn lockfiles (`yarn.lock`); contributions welcome.
 
 ## License
 
