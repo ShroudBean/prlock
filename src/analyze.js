@@ -258,7 +258,19 @@ export const RULES = Object.freeze({
     id: 'PRL039',
     severity: 'critical',
     title: 'Sandbox execution anomaly',
-    description: 'Isolated container dry-run check failed during opt-in --sandbox verification.',
+    description: 'Isolated container dry-run or runtime behavior trace flagged suspicious activity during --sandbox / --sandbox-trace.',
+  },
+  PRL040: {
+    id: 'PRL040',
+    severity: 'high',
+    title: 'Docker Compose or CloudFormation misconfiguration',
+    description: 'Compose or CloudFormation template enables privileged/host mode, exposes sensitive ports, disables encryption, or hardcodes secrets.',
+  },
+  PRL041: {
+    id: 'PRL041',
+    severity: 'critical',
+    title: 'Hardcoded secret or private key',
+    description: 'Project file appears to contain a leaked API token, cloud access key, or private key block (always masked in output).',
   },
 });
 
