@@ -10,7 +10,7 @@ Zero-dependency lockfile PR risk auditor for **npm**, **pnpm**, **Cargo**, and *
 Turns 10,000-line lockfile diffs into a concise, deterministic supply-chain risk report—locally, in CI, in GitHub PR summaries, or as **SARIF 2.1.0**.
 
 - **Zero runtime dependencies** — tiny, instant, offline-first, and auditable.
-- **4 ecosystems, 1 CLI** — `package-lock.json` (v1/v2/v3), `npm-shrinkwrap.json`, `pnpm-lock.yaml` (v6/v9), `Cargo.lock`, and `uv.lock`.
+- **4 ecosystems, 1 CLI** — `package-lock.json` (v1/v2/v3), `npm-shrinkwrap.json`, `pnpm-lock.yaml` (v6/v9/v13 multi-doc), `Cargo.lock` (v3/v4), and `uv.lock`.
 - **Actionable signal, low noise** — catches same-version integrity changes, new install scripts, registry host switches, weakened/removed hashes, unpinned git refs, downgrades, and leaked URL credentials.
 - **Secret-safe** — automatically redacts embedded userinfo and token query parameters before printing.
 

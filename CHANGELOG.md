@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-25
+
+### Fixed
+- **pnpm multi-document & lockfile v13 support:** fixed `snapshots` overwriting `packages` entries across `---` separators (which produced `undefined@undefined` on multi-doc `vuejs/core` lockfiles) and added parsing for pnpm v12+ `lockfileVersion: "13.0"` relaxed-JSON second documents with trailing commas (fixing `vitejs/vite` parsing from 17 to 1,331 packages).
+- **npm workspace & bundled entries:** skip non-`node_modules/` workspace entries in `package-lock.json` v2/v3, preserve `inBundle`, and avoid `PRL008` audit noise on unresolved entries (eliminating 791 false positives on `npm/cli`'s lockfile while keeping diff checks and `PRL005` strict).
+- **Ecosystem-aware `PRL003` hints:** reference `.cargo/config.toml` for Cargo and `pyproject.toml`/`uv.toml` for uv instead of `.npmrc`.
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

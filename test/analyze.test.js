@@ -137,4 +137,34 @@ describe('auditLockfile', () => {
     );
     assert.equal(cargoClean.findings.length, 0);
   });
+
+  it('skips PRL008 for npm inBundle and unresolved entries in audit mode, while catching missing resolved integrity', () => {
+    const lock = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'app', version: '1.0.0' },
+        'node_modules/bundled': { version: '1.0.0', inBundle: true },
+        'node_modules/omitted': { version: '2.0.0', dev: true },
+        'node_modules/no-hash': {
+          version: '3.0.0',
+          resolved: 'https://registry.npmjs.org/no-hash/-/no-hash-3.0.0.tgz',
+        },
+      },
+    });
+    const report = auditLockfile(parseLockfile(lock, 'package-lock.json'), { file: 'package-lock.json' });
+    assert.equal(report.findings.length, 1);
+    assert.equal(report.findings[0].ruleId, 'PRL008');
+    assert.equal(report.findings[0].packageName, 'no-hash');
+  });
+
+  it('emits ecosystem-appropriate PRL003 registry hints for Cargo and uv', () => {
+    const cargoReport = diffLockfiles(
+      parseLockfile(readFixture('cargo-before-Cargo.lock'), 'Cargo.lock'),
+      parseLockfile(readFixture('cargo-after-Cargo.lock'), 'Cargo.lock'),
+      { file: 'Cargo.lock' }
+    );
+    const cargoHint = cargoReport.findings.find((f) => f.ruleId === 'PRL003').hint;
+    assert.ok(cargoHint.includes('.cargo/config.toml'));
+    assert.ok(!cargoHint.includes('.npmrc'));
+  });
 });

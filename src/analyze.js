@@ -301,7 +301,17 @@ function getAllowedHosts(ecosystem, extraAllowed = []) {
   return set;
 }
 
-function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null) {
+function registryHintFor(ecosystem) {
+  if (ecosystem === 'cargo') {
+    return 'Confirm this registry change is intentional and not caused by an unexpected .cargo/config.toml source replacement or alternate registry.';
+  }
+  if (ecosystem === 'uv') {
+    return 'Confirm this registry change is intentional and not caused by an unexpected index URL in pyproject.toml/uv.toml or dependency confusion.';
+  }
+  return 'Confirm this registry change is intentional and not caused by a stray .npmrc or dependency confusion.';
+}
+
+function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null, mode = 'audit') {
   const findings = [];
   if (entry.hasInstallScript) {
     findings.push(
@@ -344,7 +354,11 @@ function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null) {
       })
     );
   }
-  if (!entry.isLocal && !entry.isGit && !entry.integrity) {
+  // In npm audit mode, skip entries that omit both `resolved` and `integrity` (common in vendored/bundled-adjacent lockfiles like npm/cli);
+  // diff mode still flags newly added unhashed entries and PRL005 catches stripped hashes.
+  const skipNpmUnresolvedAudit =
+    mode === 'audit' && entry.ecosystem === 'npm' && entry.resolved === null;
+  if (!entry.isLocal && !entry.isGit && !entry.inBundle && !skipNpmUnresolvedAudit && !entry.integrity) {
     findings.push(
       buildFinding('PRL008', entry, {
         file,
@@ -406,7 +420,7 @@ function checkTransitionRisks(oldEntry, newEntry, file, allowedHosts) {
         file,
         fromVersion: oldEntry.version,
         message: `${newEntry.name} switched source host from "${oldEntry.host}" to "${newEntry.host}".`,
-        hint: 'Confirm this registry change is intentional and not caused by a stray .npmrc or dependency confusion.',
+        hint: registryHintFor(newEntry.ecosystem),
       })
     );
   } else if (oldEntry.sourceType !== newEntry.sourceType && (oldEntry.isGit !== newEntry.isGit || oldEntry.isLocal !== newEntry.isLocal)) {
@@ -435,7 +449,7 @@ function checkTransitionRisks(oldEntry, newEntry, file, allowedHosts) {
   }
 
   // PRL005: Integrity dropped or weakened
-  if (oldEntry.integrity && !newEntry.integrity && !newEntry.isLocal && !newEntry.isGit) {
+  if (oldEntry.integrity && !newEntry.integrity && !newEntry.isLocal && !newEntry.isGit && !newEntry.inBundle) {
     findings.push(
       buildFinding('PRL005', newEntry, {
         file,
@@ -600,7 +614,7 @@ export function diffLockfiles(before, after, options = {}) {
           bump: null,
           location: entry.location,
         });
-        rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts));
+        rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts, null, 'diff'));
       }
       continue;
     }
@@ -715,7 +729,7 @@ export function diffLockfiles(before, after, options = {}) {
           hint: 'Deduplicate versions if possible to reduce bundle size and supply-chain surface.',
         })
       );
-      rawFindings.push(...checkSingleEntryRisks(n, file, allowedHosts));
+      rawFindings.push(...checkSingleEntryRisks(n, file, allowedHosts, null, 'diff'));
     }
 
     // Extra removed versions

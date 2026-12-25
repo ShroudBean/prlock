@@ -176,6 +176,8 @@ function parseNpmLockfile(content) {
     for (const [key, entry] of Object.entries(json.packages)) {
       if (key === '' || !entry || typeof entry !== 'object') continue;
       if (entry.link === true) continue;
+      // Workspace package entries in lockfile v2/v3 do not live under node_modules/
+      if (!key.includes('node_modules/')) continue;
       const name = typeof entry.name === 'string' && entry.name ? entry.name : npmNameFromKey(key);
       if (!name) continue;
       const resolved = typeof entry.resolved === 'string' ? entry.resolved : null;
@@ -189,6 +191,7 @@ function parseNpmLockfile(content) {
         integrity,
         integrityAlgo: detectIntegrityAlgo(integrity),
         hasInstallScript: entry.hasInstallScript === true,
+        inBundle: entry.inBundle === true,
         dev: entry.dev === true,
         optional: entry.optional === true,
         location: key,
@@ -351,33 +354,122 @@ function parseYamlFlowMap(flow) {
 }
 
 /**
- * @param {string} content
+ * Remove trailing commas outside JSON string literals (used by pnpm v12+/lockfile v13).
+ * @param {string} raw
+ * @returns {string}
  */
-function parsePnpmLockfile(content) {
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
+function stripJsonTrailingCommas(raw) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < raw.length && /\s/.test(raw[j])) j++;
+      if (raw[j] === '}' || raw[j] === ']') continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Parse a pnpm lockfile v13 JSON-with-trailing-commas document.
+ * @param {string} doc
+ * @param {Map<string, any>} byKey
+ * @param {Map<string, boolean>} buildFlags
+ * @returns {string | null}
+ */
+function parsePnpmJsonDoc(doc, byKey, buildFlags) {
+  const json = JSON.parse(stripJsonTrailingCommas(doc));
+  const lockfileVersion = json?.lockfileVersion != null ? String(json.lockfileVersion) : null;
+  if (json?.snapshots && typeof json.snapshots === 'object' && !Array.isArray(json.snapshots)) {
+    for (const [k, snap] of Object.entries(json.snapshots)) {
+      if (snap && (snap.requiresBuild === true || snap.hasInstallScript === true)) {
+        buildFlags.set(k, true);
+      }
+    }
+  }
+  if (json?.packages && typeof json.packages === 'object') {
+    for (const [rawKey, entry] of Object.entries(json.packages)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const { name, version, specifier } = parsePnpmPackageKey(rawKey);
+      const res = entry.resolution && typeof entry.resolution === 'object' ? entry.resolution : {};
+      let resolved = null;
+      if (typeof res.tarball === 'string') resolved = res.tarball;
+      else if (typeof res.directory === 'string') resolved = `file:${res.directory}`;
+      else if (typeof res.repo === 'string') {
+        resolved = `git+${res.repo}${res.commit ? `#${res.commit}` : ''}`;
+      } else if (typeof res.commit === 'string') {
+        resolved = `git+unknown#${res.commit}`;
+      } else if (res.type === 'directory') {
+        resolved = 'file:.';
+      }
+      const integrity =
+        typeof entry.integrity === 'string'
+          ? entry.integrity
+          : typeof res.integrity === 'string'
+            ? res.integrity
+            : null;
+      const hasPinnedCommit =
+        typeof res.commit === 'string' &&
+        (SHA1_40_RE.test(res.commit) || SHA256_64_RE.test(res.commit));
+      const snapBuild =
+        Array.isArray(entry.snapshots) &&
+        entry.snapshots.some((s) => s && (s.requiresBuild === true || s.hasInstallScript === true));
+      const parsed = {
+        rawKey,
+        name,
+        version: typeof entry.version === 'string' && entry.version ? entry.version : version,
+        specifier,
+        resolved,
+        integrity,
+        hasInstallScript:
+          entry.hasInstallScript === true || entry.requiresBuild === true || snapBuild,
+        dev: entry.dev === true,
+        optional: entry.optional === true,
+        hasPinnedCommit,
+      };
+      const existing = byKey.get(rawKey);
+      if (!existing || (!existing.integrity && parsed.integrity) || (!existing.resolved && parsed.resolved)) {
+        byKey.set(rawKey, parsed);
+      }
+    }
+  }
+  return lockfileVersion;
+}
+
+/**
+ * Parse a single YAML pnpm lockfile document into the shared maps.
+ * @param {string} doc
+ * @param {Map<string, any>} byKey
+ * @param {Map<string, boolean>} buildFlags
+ * @returns {string | null}
+ */
+function parsePnpmYamlDoc(doc, byKey, buildFlags) {
+  const lines = doc.split('\n');
   let lockfileVersion = null;
   let section = null;
   let pkgIndent = -1;
   let current = null;
-  const byKey = new Map();
-  const buildFlags = new Map();
+  let snapKey = null;
   let inResolution = false;
   let resolutionIndent = -1;
   let currentResFlow = '';
   let collectingFlow = false;
-
-  const finalizeCurrent = () => {
-    if (!current) return;
-    if (collectingFlow && currentResFlow) {
-      applyResolution(current, parseYamlFlowMap(currentResFlow));
-      collectingFlow = false;
-      currentResFlow = '';
-    }
-    byKey.set(current.rawKey, current);
-    current = null;
-    inResolution = false;
-    resolutionIndent = -1;
-  };
 
   const applyResolution = (pkg, res) => {
     if (res.integrity) pkg.integrity = res.integrity;
@@ -395,6 +487,27 @@ function parsePnpmLockfile(content) {
     if (res.type === 'directory') pkg.resolved = pkg.resolved ?? 'file:.';
   };
 
+  const finalizeCurrent = () => {
+    if (!current || !current.name) {
+      current = null;
+      inResolution = false;
+      resolutionIndent = -1;
+      return;
+    }
+    if (collectingFlow && currentResFlow) {
+      applyResolution(current, parseYamlFlowMap(currentResFlow));
+      collectingFlow = false;
+      currentResFlow = '';
+    }
+    const existing = byKey.get(current.rawKey);
+    if (!existing || (!existing.integrity && current.integrity) || (!existing.resolved && current.resolved)) {
+      byKey.set(current.rawKey, current);
+    }
+    current = null;
+    inResolution = false;
+    resolutionIndent = -1;
+  };
+
   for (const rawLine of lines) {
     const line = stripYamlComment(rawLine);
     if (!line.trim()) continue;
@@ -403,6 +516,7 @@ function parsePnpmLockfile(content) {
 
     if (indent === 0) {
       if (section === 'packages') finalizeCurrent();
+      snapKey = null;
       const top = splitYamlEntry(trimmed);
       if (top) {
         const key = unquoteYaml(top[0]);
@@ -415,6 +529,8 @@ function parsePnpmLockfile(content) {
         } else {
           section = null;
         }
+      } else {
+        section = null;
       }
       continue;
     }
@@ -491,12 +607,12 @@ function parsePnpmLockfile(content) {
       if (pkgIndent === -1) pkgIndent = indent;
       if (indent === pkgIndent) {
         const entry = splitYamlEntry(trimmed);
-        current = entry ? { rawKey: unquoteYaml(entry[0]) } : null;
-      } else if (current) {
+        snapKey = entry ? unquoteYaml(entry[0]) : null;
+      } else if (snapKey) {
         const entry = splitYamlEntry(trimmed);
         if (entry && (entry[0] === 'requiresBuild' || entry[0] === 'hasInstallScript')) {
           if (unquoteYaml(entry[1]) === 'true') {
-            buildFlags.set(current.rawKey, true);
+            buildFlags.set(snapKey, true);
           }
         }
       }
@@ -504,6 +620,29 @@ function parsePnpmLockfile(content) {
   }
 
   if (section === 'packages') finalizeCurrent();
+  return lockfileVersion;
+}
+
+/**
+ * Parse pnpm-lock.yaml (supports v6, v9, multi-document YAML, and v12+/lockfile v13 JSON docs).
+ * @param {string} content
+ */
+function parsePnpmLockfile(content) {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const docs = normalized
+    .split(/^---\s*$/m)
+    .map((d) => d.trim())
+    .filter(Boolean);
+  const byKey = new Map();
+  const buildFlags = new Map();
+  let lockfileVersion = null;
+
+  for (const doc of docs) {
+    const docVer = doc.startsWith('{')
+      ? parsePnpmJsonDoc(doc, byKey, buildFlags)
+      : parsePnpmYamlDoc(doc, byKey, buildFlags);
+    if (docVer) lockfileVersion = docVer;
+  }
 
   const packages = [];
   for (const pkg of byKey.values()) {

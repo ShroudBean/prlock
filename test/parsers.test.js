@@ -92,6 +92,83 @@ packages:
     assert.equal(parsed.packages[0].hasInstallScript, true);
   });
 
+  it('parses multi-document pnpm v9 lockfiles without snapshots clobbering packages', () => {
+    const multiDoc = `---
+lockfileVersion: '9.0'
+
+packages:
+  pnpm@12.29.0:
+    resolution: {integrity: sha512-pnpmhash==}
+
+snapshots:
+  pnpm@12.29.0: {}
+---
+lockfileVersion: '9.0'
+
+packages:
+  vue@3.6.0:
+    resolution: {integrity: sha512-vuehash==}
+
+snapshots:
+  vue@3.6.0: {}
+`;
+    const parsed = parseLockfile(multiDoc, 'pnpm-lock.yaml');
+    assert.equal(parsed.packages.length, 2);
+    const pnpmPkg = parsed.packages.find((p) => p.name === 'pnpm');
+    assert.equal(pnpmPkg.version, '12.29.0');
+    assert.equal(pnpmPkg.integrity, 'sha512-pnpmhash==');
+    assert.equal(parsed.packages.some((p) => !p.name || p.name === 'undefined'), false);
+  });
+
+  it('parses pnpm lockfile v13 relaxed JSON second document with trailing commas', () => {
+    const v13 = `---
+lockfileVersion: '9.0'
+packages:
+  pnpm@12.30.1:
+    resolution: {integrity: sha512-pnpm==}
+snapshots:
+  pnpm@12.30.1: {}
+---
+{
+  "lockfileVersion": "13.0",
+  "packages": {
+    "@scope/comma-pkg@1.0.0": {
+      "integrity": "sha512-abc,def==",
+      "engines": {"node": ">=18",},
+    },
+    "@vitejs/local@file:playground/local": {},
+  },
+}
+`;
+    const parsed = parseLockfile(v13, 'pnpm-lock.yaml');
+    assert.equal(parsed.lockfileVersion, '13.0');
+    assert.equal(parsed.packages.length, 3);
+    const commaPkg = parsed.packages.find((p) => p.name === '@scope/comma-pkg');
+    assert.equal(commaPkg.integrity, 'sha512-abc,def==');
+    const localPkg = parsed.packages.find((p) => p.name === '@vitejs/local');
+    assert.equal(localPkg.isLocal, true);
+  });
+
+  it('skips npm v3 workspace keys without node_modules/ and preserves inBundle', () => {
+    const lock = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'monorepo', version: '1.0.0' },
+        'workspaces/core': { name: '@mono/core', version: '1.0.0' },
+        'node_modules/bundled-dep': { version: '2.0.0', inBundle: true },
+        'node_modules/real-dep': {
+          version: '1.2.3',
+          resolved: 'https://registry.npmjs.org/real-dep/-/real-dep-1.2.3.tgz',
+          integrity: 'sha512-ok==',
+        },
+      },
+    });
+    const parsed = parseLockfile(lock, 'package-lock.json');
+    assert.equal(parsed.packages.length, 2);
+    assert.equal(parsed.packages.find((p) => p.name === 'bundled-dep').inBundle, true);
+    assert.equal(parsed.packages.find((p) => p.name === 'real-dep').inBundle, false);
+  });
+
   it('parses Cargo.lock workspace, registry, and git packages', () => {
     const parsed = parseLockfile(readFixture('cargo-after-Cargo.lock'), 'Cargo.lock');
     assert.equal(parsed.ecosystem, 'cargo');

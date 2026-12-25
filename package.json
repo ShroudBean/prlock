@@ -1,6 +1,6 @@
 {
   "name": "prlock",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency lockfile PR risk auditor for npm, pnpm, Cargo, and uv. Turns massive lockfile diffs into concise supply-chain risk reports.",
   "author": "Avinash Poudel",
   "type": "module",

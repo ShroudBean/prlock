@@ -11,6 +11,7 @@ export interface PackageEntry {
   integrityAlgo: string | null;
   artifactHashes?: Record<string, string>;
   hasInstallScript: boolean;
+  inBundle?: boolean;
   dev: boolean;
   optional: boolean;
   sourceType: 'registry' | 'git' | 'tarball' | 'local' | 'unknown';
