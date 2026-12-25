@@ -218,6 +218,48 @@ export const RULES = Object.freeze({
     title: 'Suspicious Rust build script or proc-macro',
     description: 'Cargo build.rs or proc-macro crate runs shell/download commands or combines credential/env access with outbound network calls.',
   },
+  PRL033: {
+    id: 'PRL033',
+    severity: 'high',
+    title: 'JS AST risky indirection',
+    description: 'Lexical JS analysis detected aliased dangerous globals, computed global calls, or dynamic non-literal import().',
+  },
+  PRL034: {
+    id: 'PRL034',
+    severity: 'medium',
+    title: 'Low-reputation or newly published package',
+    description: 'Package is newly created (< 14 days), deprecated/yanked, or missing source repository metadata.',
+  },
+  PRL035: {
+    id: 'PRL035',
+    severity: 'high',
+    title: 'Maintainer change or publish spike',
+    description: 'Package shows maintainer ownership turnover or an unusual burst of releases in the past 7 days.',
+  },
+  PRL036: {
+    id: 'PRL036',
+    severity: 'high',
+    title: 'Terraform security misconfiguration',
+    description: 'Terraform config exposes sensitive ports to 0.0.0.0/0, disables encryption, grants wildcard IAM, or hardcodes a secret.',
+  },
+  PRL037: {
+    id: 'PRL037',
+    severity: 'high',
+    title: 'Kubernetes security misconfiguration',
+    description: 'Kubernetes manifest enables privileged mode, host namespaces, root user, privilege escalation, unpinned image, or hardcoded secret env.',
+  },
+  PRL038: {
+    id: 'PRL038',
+    severity: 'high',
+    title: 'Helm chart security misconfiguration',
+    description: 'Helm template or values file introduces privileged containers, root execution, host namespaces, unpinned images, or hardcoded secrets.',
+  },
+  PRL039: {
+    id: 'PRL039',
+    severity: 'critical',
+    title: 'Sandbox execution anomaly',
+    description: 'Isolated container dry-run check failed during opt-in --sandbox verification.',
+  },
 });
 
 const SECRET_QUERY_KEYS = /^(?:token|auth|auth[-_]?token|access[-_]?token|private[-_]?token|api[-_]?key|apikey|key|secret|client[-_]?secret|aws[-_]?secret|github[-_]?token|npm[-_]?token|password|pat|sig|signature|x-amz-signature|x-goog-signature)$/i;
