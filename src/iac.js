@@ -58,11 +58,16 @@ function isDockerfileName(name) {
   return name === 'Dockerfile' || name.startsWith('Dockerfile.') || name.endsWith('.Dockerfile');
 }
 
+function isKubernetesManifest(content) {
+  return /^\s*apiVersion\s*:/m.test(content) && /^\s*kind\s*:\s*(?:Pod|Deployment|DaemonSet|StatefulSet|Job|CronJob|ReplicaSet)\b/m.test(content);
+}
+
 /**
- * Discover Dockerfiles and GitHub Actions workflow files inside `cwd`.
+ * Discover Dockerfiles, GitHub Actions workflows, Terraform `.tf`, Kubernetes YAML,
+ * and Helm chart templates/values inside `cwd`.
  * @param {string} cwd
  * @param {{ recursive?: boolean }} [options]
- * @returns {Array<{ relPath: string, kind: 'dockerfile' | 'workflow' }>}
+ * @returns {Array<{ relPath: string, kind: 'dockerfile' | 'workflow' | 'terraform' | 'kubernetes' | 'helm' }>}
  */
 export function discoverIacFiles(cwd, options = {}) {
   const results = [];
@@ -78,23 +83,42 @@ export function discoverIacFiles(cwd, options = {}) {
     }
   }
 
-  const walk = (dir, depth) => {
+  const walk = (dir, depth, insideHelm) => {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
+    const isHelmChartDir = insideHelm || entries.some((e) => e.isFile() && e.name === 'Chart.yaml');
     for (const ent of entries) {
-      if (ent.isFile() && isDockerfileName(ent.name)) {
-        const relPath = path.relative(cwd, path.join(dir, ent.name)).replace(/\\/g, '/');
-        results.push({ relPath, kind: 'dockerfile' });
+      const full = path.join(dir, ent.name);
+      const relPath = path.relative(cwd, full).replace(/\\/g, '/');
+      if (ent.isFile()) {
+        if (isDockerfileName(ent.name)) {
+          results.push({ relPath, kind: 'dockerfile' });
+        } else if (ent.name.endsWith('.tf')) {
+          results.push({ relPath, kind: 'terraform' });
+        } else if (/\.ya?ml$/i.test(ent.name) && !relPath.startsWith('.github/workflows/')) {
+          if (isHelmChartDir && (relPath.includes('/templates/') || /^templates\//.test(relPath) || /^values.*\.ya?ml$/i.test(ent.name))) {
+            results.push({ relPath, kind: 'helm' });
+          } else {
+            try {
+              const sample = fs.readFileSync(full, 'utf8').slice(0, 8192);
+              if (isKubernetesManifest(sample)) {
+                results.push({ relPath, kind: 'kubernetes' });
+              }
+            } catch {
+              // skip unreadable
+            }
+          }
+        }
       } else if (options.recursive && ent.isDirectory() && depth < 5 && !SKIP_DIRS.has(ent.name)) {
-        walk(path.join(dir, ent.name), depth + 1);
+        walk(full, depth + 1, isHelmChartDir);
       }
     }
   };
-  walk(cwd, 0);
+  walk(cwd, 0, false);
 
   return results.sort((a, b) => a.relPath.localeCompare(b.relPath));
 }
@@ -376,8 +400,224 @@ export function scanWorkflow(content, file) {
   };
 }
 
+const SENSITIVE_PORTS = new Set([22, 3389, 5432, 3306, 27017, 6379, 9200]);
+
 /**
- * Scan all discovered Dockerfiles and GitHub Actions workflows in `cwd`.
+ * Scan Terraform `.tf` configuration for high-risk misconfigurations (`PRL036`).
+ * @param {string} content
+ * @param {string} file
+ */
+export function scanTerraform(content, file) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const findings = [];
+  const hasPublicCidr = /0\.0\.0\.0\/0|::\/0/.test(content);
+  const hasWildcardAction = /["']\*["']/.test(content) && /"Action"\s*:|actions\s*=/i.test(content);
+  const hasWildcardResource = /"Resource"\s*:\s*"\*"|resources\s*=\s*\[\s*["']\*["']\s*\]/i.test(content);
+
+  let inIngress = false;
+  let braceDepth = 0;
+  let fromPort = null;
+  let toPort = null;
+  let ingressPublic = false;
+  let ingressLine = 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNo = i + 1;
+    const raw = lines[i].replace(/#.*$/, '').replace(/\/\/.*$/, '');
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    if (/\bingress\s*\{/.test(trimmed)) {
+      inIngress = true;
+      braceDepth = 1;
+      fromPort = null;
+      toPort = null;
+      ingressPublic = false;
+      ingressLine = lineNo;
+      continue;
+    }
+    if (inIngress) {
+      for (const ch of trimmed) {
+        if (ch === '{') braceDepth++;
+        else if (ch === '}') braceDepth--;
+      }
+      const fp = trimmed.match(/from_port\s*=\s*(\d+)/);
+      if (fp) fromPort = Number(fp[1]);
+      const tp = trimmed.match(/to_port\s*=\s*(\d+)/);
+      if (tp) toPort = Number(tp[1]);
+      if (/0\.0\.0\.0\/0|::\/0/.test(trimmed)) ingressPublic = true;
+      if (braceDepth <= 0) {
+        inIngress = false;
+        if (ingressPublic && fromPort !== null && toPort !== null) {
+          const exposed = [...SENSITIVE_PORTS].filter((p) => p >= fromPort && p <= toPort);
+          if (exposed.length > 0) {
+            findings.push(
+              makeIacFinding(
+                'PRL036',
+                file,
+                ingressLine,
+                `${file}:${ingressLine} exposes sensitive port(s) ${exposed.join(', ')} to the public internet (0.0.0.0/0).`,
+                'Restrict cidr_blocks to trusted VPN/office ranges or remove public ingress.'
+              )
+            );
+          }
+        }
+      }
+    }
+
+    if (/\b(?:encrypted|storage_encrypted|kms_key_id)\s*=\s*false\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(
+          'PRL036',
+          file,
+          lineNo,
+          `${file}:${lineNo} explicitly disables encryption (${trimmed}).`,
+          'Enable encryption at rest for storage, databases, and EBS volumes.'
+        )
+      );
+    }
+
+    if (/\bacl\s*=\s*["']public-read(?:-write)?["']/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(
+          'PRL036',
+          file,
+          lineNo,
+          `${file}:${lineNo} sets a public S3 ACL (${trimmed}).`,
+          'Use private ACLs and S3 Block Public Access unless static public hosting is strictly intended.'
+        )
+      );
+    }
+
+    const secretAssign = trimmed.match(/\b([a-zA-Z0-9_]*(?:password|secret|api_key|token|private_key)[a-zA-Z0-9_]*)\s*=\s*["']([^"'${}]{6,})["']/i);
+    if (secretAssign) {
+      findings.push(
+        makeIacFinding(
+          'PRL036',
+          file,
+          lineNo,
+          `${file}:${lineNo} hardcodes secret-like Terraform value for "${secretAssign[1]}".`,
+          'Supply secrets via variables without defaults, AWS Secrets Manager, or Vault.'
+        )
+      );
+    }
+  }
+
+  if (hasWildcardAction && hasWildcardResource) {
+    findings.push(
+      makeIacFinding(
+        'PRL036',
+        file,
+        1,
+        `${file} defines a wildcard IAM policy (Action "*" on Resource "*").`,
+        'Apply least-privilege IAM actions and scoped resource ARNs.'
+      )
+    );
+  }
+  void hasPublicCidr;
+
+  const sorted = sortIacFindings(findings);
+  return {
+    schemaVersion: 1,
+    mode: 'audit',
+    file,
+    ecosystem: 'iac',
+    summary: summarizeIac(sorted),
+    findings: sorted,
+    changes: [],
+  };
+}
+
+/**
+ * Scan Kubernetes manifest YAML or Helm template/values YAML (`PRL037` or `PRL038`).
+ * @param {string} content
+ * @param {string} file
+ * @param {'kubernetes' | 'helm'} [kind]
+ */
+export function scanKubernetesYaml(content, file, kind = 'kubernetes') {
+  const ruleId = kind === 'helm' ? 'PRL038' : 'PRL037';
+  const label = kind === 'helm' ? 'Helm' : 'Kubernetes';
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const findings = [];
+  let prevEnvName = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNo = i + 1;
+    const raw = lines[i].replace(/\s+#.*$/, '');
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (/^privileged\s*:\s*true\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} enables privileged container execution (${label}).`, 'Set securityContext.privileged: false and grant only required capabilities.')
+      );
+    }
+    if (/^hostNetwork\s*:\s*true\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} enables hostNetwork: true (${label}).`, 'Avoid sharing the host network namespace.')
+      );
+    }
+    if (/^hostPID\s*:\s*true\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} enables hostPID: true (${label}).`, 'Avoid sharing the host PID namespace.')
+      );
+    }
+    if (/^allowPrivilegeEscalation\s*:\s*true\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} enables allowPrivilegeEscalation: true (${label}).`, 'Set allowPrivilegeEscalation: false.')
+      );
+    }
+    if (/^runAsUser\s*:\s*0\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} runs container as root (runAsUser: 0, ${label}).`, 'Set runAsNonRoot: true and a non-zero runAsUser.')
+      );
+    }
+
+    const imgMatch = trimmed.match(/^(?:-\s*)?image\s*:\s*["']?([^"'\s#]+)["']?/);
+    if (imgMatch && !imgMatch[1].includes('{{')) {
+      const image = imgMatch[1];
+      const hasDigest = DIGEST_PIN_RE.test(image);
+      const lastColon = image.lastIndexOf(':');
+      const lastSlash = image.lastIndexOf('/');
+      const hasTag = lastColon > lastSlash;
+      const tag = hasTag ? image.slice(lastColon + 1).toLowerCase() : '';
+      if (!hasDigest && (!hasTag || tag === 'latest')) {
+        findings.push(
+          makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} uses unpinned container image "${image}" (${label}).`, 'Pin container images to a version tag and ideally a @sha256 digest.')
+        );
+      }
+    }
+
+    const nameMatch = trimmed.match(/^(?:-\s*)?name\s*:\s*["']?([A-Z0-9_]+)["']?$/i);
+    if (nameMatch) {
+      prevEnvName = nameMatch[1];
+    } else if (prevEnvName && /^value\s*:\s*["']?([^"'{}\s#]{4,})["']?/.test(trimmed)) {
+      if (SECRET_ENV_NAME_RE.test(prevEnvName)) {
+        findings.push(
+          makeIacFinding(ruleId, file, lineNo, `${file}:${lineNo} hardcodes secret env "${prevEnvName}" in plain YAML (${label}).`, 'Reference a Kubernetes Secret via valueFrom.secretKeyRef instead of plaintext value.')
+        );
+      }
+      prevEnvName = null;
+    } else if (/^valueFrom\s*:/.test(trimmed)) {
+      prevEnvName = null;
+    }
+  }
+
+  const sorted = sortIacFindings(findings);
+  return {
+    schemaVersion: 1,
+    mode: 'audit',
+    file,
+    ecosystem: 'iac',
+    summary: summarizeIac(sorted),
+    findings: sorted,
+    changes: [],
+  };
+}
+
+/**
+ * Scan all discovered Dockerfiles, GitHub Actions workflows, Terraform `.tf`,
+ * Kubernetes manifests, and Helm templates/values in `cwd`.
  * @param {string} cwd
  * @param {{ recursive?: boolean, ignoreRules?: string[] }} [options]
  * @returns {Array<any>}
@@ -389,10 +629,11 @@ export function scanIacWorkspace(cwd, options = {}) {
   for (const item of files) {
     const full = path.join(cwd, item.relPath);
     const content = fs.readFileSync(full, 'utf8');
-    const report =
-      item.kind === 'dockerfile'
-        ? scanDockerfile(content, item.relPath)
-        : scanWorkflow(content, item.relPath);
+    let report;
+    if (item.kind === 'dockerfile') report = scanDockerfile(content, item.relPath);
+    else if (item.kind === 'workflow') report = scanWorkflow(content, item.relPath);
+    else if (item.kind === 'terraform') report = scanTerraform(content, item.relPath);
+    else report = scanKubernetesYaml(content, item.relPath, item.kind);
     if (ignoreRules.size > 0) {
       report.findings = report.findings.filter((f) => !ignoreRules.has(f.ruleId.toUpperCase()));
       report.summary = summarizeIac(report.findings);
