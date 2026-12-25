@@ -340,7 +340,7 @@ export async function queryOsvOnline(entries) {
   const unique = new Map();
   for (const entry of entries) {
     if (entry.isLocal) continue;
-    const osvEco = toOsvEcosystem(entry.ecosystem);
+    const osvEco = entry.osvEcosystem ?? toOsvEcosystem(entry.ecosystem);
     if (!osvEco || !entry.name || !entry.version) continue;
     const key = `${entry.ecosystem}:${entry.name}@${entry.version}`;
     if (!unique.has(key)) {
@@ -410,7 +410,7 @@ export function queryOsvOffline(entries, dbRecords) {
   const seen = new Set();
   for (const entry of entries) {
     if (entry.isLocal) continue;
-    const osvEco = toOsvEcosystem(entry.ecosystem);
+    const osvEco = entry.osvEcosystem ?? toOsvEcosystem(entry.ecosystem);
     if (!osvEco) continue;
     const key = `${entry.ecosystem}:${entry.name}@${entry.version}`;
     if (seen.has(key)) continue;
@@ -486,7 +486,7 @@ export function buildOsvFindings(entries, matches, options) {
     const key = `${entry.ecosystem}:${entry.name}@${entry.version}`;
     const vulns = matches.get(key);
     if (!vulns || vulns.length === 0) continue;
-    const osvEco = toOsvEcosystem(entry.ecosystem) ?? entry.ecosystem;
+    const osvEco = entry.osvEcosystem ?? toOsvEcosystem(entry.ecosystem) ?? entry.ecosystem;
 
     for (const vuln of vulns) {
       const dedupeKey = `${entry.name}@${entry.version}:${vuln.id}`;

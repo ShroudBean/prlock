@@ -32,6 +32,14 @@ export function buildPurl(entry) {
   if (entry.ecosystem === 'go') {
     return `pkg:golang/${entry.name}@${ver}`;
   }
+  if (entry.ecosystem === 'alpine') {
+    const distro = entry.osRelease ? `?distro=alpine-${encodeURIComponent(entry.osRelease)}` : '';
+    return `pkg:apk/alpine/${encodeURIComponent(entry.name)}@${ver}${distro}`;
+  }
+  if (entry.ecosystem === 'debian' || entry.ecosystem === 'ubuntu') {
+    const distro = entry.osRelease ? `?distro=${entry.ecosystem}-${encodeURIComponent(entry.osRelease)}` : '';
+    return `pkg:deb/${entry.ecosystem}/${encodeURIComponent(entry.name)}@${ver}${distro}`;
+  }
   return `pkg:generic/${encodeURIComponent(entry.name)}@${ver}`;
 }
 
