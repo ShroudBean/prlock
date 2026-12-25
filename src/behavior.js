@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RULES } from './analyze.js';
+import { analyzeJsIndirection } from './ast.js';
 
 const POPULAR_PACKAGES = Object.freeze({
   npm: [
@@ -709,6 +710,22 @@ export function scanInstalledPackages(baseDir, entries, file) {
             'Manually review the encoded or split strings before running or installing this package.'
           )
         );
+      }
+
+      if (!emittedRules.has('PRL033') && content.length <= 128 * 1024) {
+        const indirection = analyzeJsIndirection(scanText);
+        if (indirection.length > 0) {
+          emittedRules.add('PRL033');
+          findings.push(
+            makeFinding(
+              'PRL033',
+              entry,
+              file,
+              `${entry.name}@${entry.version} (${rel}) uses AST-level indirection: ${indirection.slice(0, 2).join('; ')}.`,
+              'Review why this file aliases dangerous globals, uses computed global calls, or dynamically imports non-literal targets.'
+            )
+          );
+        }
       }
 
       if (!emittedRules.has('PRL016') && SENSITIVE_SOURCE_RE.test(scanText) && NETWORK_SINK_RE.test(scanText)) {
