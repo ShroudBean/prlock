@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   auditLockfile,
+  checkPolicyRisks,
   compareVersions,
   diffLockfiles,
   parseLockfile,
@@ -172,5 +173,66 @@ describe('auditLockfile', () => {
     const cargoHint = cargoReport.findings.find((f) => f.ruleId === 'PRL003').hint;
     assert.ok(cargoHint.includes('.cargo/config.toml'));
     assert.ok(!cargoHint.includes('.npmrc'));
+  });
+});
+
+describe('policy gates (lockfile-lint & dependency-review)', () => {
+  it('enforces denyPackages globs, denyLicenses/allowLicenses with SPDX OR, and strict lockfile policies', () => {
+    const entries = [
+      { ecosystem: 'npm', name: '@evil/tracker', version: '1.0.0', license: 'MIT' },
+      { ecosystem: 'npm', name: 'dual-lib', version: '2.0.0', license: 'MIT OR GPL-3.0-only' },
+      { ecosystem: 'npm', name: 'copyleft-lib', version: '3.0.0', license: 'GPL-3.0-only' },
+    ];
+    const denyFindings = checkPolicyRisks(entries, 'package-lock.json', {
+      denyPackages: ['@evil/*'],
+      denyLicenses: ['GPL-3.0-only'],
+      allowLicenses: ['MIT', 'Apache-2.0'],
+    });
+    assert.ok(denyFindings.some((f) => f.ruleId === 'PRL029' && f.packageName === '@evil/tracker'));
+    assert.ok(denyFindings.some((f) => f.ruleId === 'PRL019' && f.packageName === 'copyleft-lib'));
+    assert.equal(denyFindings.some((f) => f.packageName === 'dual-lib'), false);
+
+    const strictLock = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'app', version: '1.0.0' },
+        'node_modules/yarn-pkg': {
+          version: '1.0.0',
+          resolved: 'https://registry.yarnpkg.com/yarn-pkg/-/yarn-pkg-1.0.0.tgz',
+          integrity: 'sha512-abc',
+        },
+        'node_modules/git-pkg': {
+          version: '1.0.0',
+          resolved: 'git+https://github.com/org/repo.git#0123456789abcdef0123456789abcdef01234567',
+        },
+      },
+    });
+    const parsed = parseLockfile(strictLock, 'package-lock.json');
+    const report = auditLockfile(parsed, {
+      file: 'package-lock.json',
+      allowedHosts: ['registry.npmjs.org'],
+      strictRegistry: true,
+      blockGit: true,
+    });
+    assert.ok(report.findings.some((f) => f.ruleId === 'PRL004' && f.packageName === 'git-pkg'));
+
+    const yarnOnly = auditLockfile(
+      parseLockfile(
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            '': { name: 'app', version: '1.0.0' },
+            'node_modules/private-pkg': {
+              version: '1.0.0',
+              resolved: 'https://npm.pkg.github.com/@org/private-pkg/-/private-pkg-1.0.0.tgz',
+              integrity: 'sha512-abc',
+            },
+          },
+        }),
+        'package-lock.json'
+      ),
+      { file: 'package-lock.json', strictRegistry: true }
+    );
+    assert.ok(yarnOnly.findings.some((f) => f.ruleId === 'PRL004' && f.packageName === 'private-pkg'));
   });
 });

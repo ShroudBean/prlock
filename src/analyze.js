@@ -89,6 +89,114 @@ export const RULES = Object.freeze({
     title: 'Embedded credential in resolved URL',
     description: 'Resolved URL contains userinfo credentials or a token-like query parameter.',
   },
+  PRL012: {
+    id: 'PRL012',
+    severity: 'critical',
+    title: 'Known malicious package',
+    description: 'Package matches a MAL- malware advisory in the Open Source Vulnerabilities (OSV) database.',
+  },
+  PRL013: {
+    id: 'PRL013',
+    severity: 'high',
+    title: 'Known vulnerability (OSV/CVE)',
+    description: 'Package version matches a known security advisory in OSV, optionally enriched with CISA KEV and FIRST EPSS.',
+  },
+  PRL014: {
+    id: 'PRL014',
+    severity: 'medium',
+    title: 'Potential typosquatting',
+    description: 'Package name closely resembles a widely used package in the same ecosystem.',
+  },
+  PRL015: {
+    id: 'PRL015',
+    severity: 'high',
+    title: 'Suspicious install script',
+    description: 'Installed package lifecycle script invokes risky commands (download-exec, encoded payload, or credential paths).',
+  },
+  PRL016: {
+    id: 'PRL016',
+    severity: 'critical',
+    title: 'Potential secret exfiltration',
+    description: 'Installed package reads environment variables or credential files and performs outbound network calls in the same file.',
+  },
+  PRL017: {
+    id: 'PRL017',
+    severity: 'high',
+    title: 'Dynamic execution or obfuscation',
+    description: 'Installed package combines eval/Function with decoding, hex escape blobs, or an obfuscated install script.',
+  },
+  PRL018: {
+    id: 'PRL018',
+    severity: 'medium',
+    title: 'Raw IP or webhook endpoint',
+    description: 'Installed package connects to a hardcoded public IP address or webhook/pastebin-style endpoint.',
+  },
+  PRL019: {
+    id: 'PRL019',
+    severity: 'high',
+    title: 'Disallowed package license',
+    description: 'Package license violates the configured allowLicenses or denyLicenses policy.',
+  },
+  PRL020: {
+    id: 'PRL020',
+    severity: 'medium',
+    title: 'Container runs as root',
+    description: 'Final Dockerfile stage does not switch to a non-root USER.',
+  },
+  PRL021: {
+    id: 'PRL021',
+    severity: 'medium',
+    title: 'Unpinned container base image',
+    description: 'Dockerfile FROM instruction uses :latest or omits a version tag and digest.',
+  },
+  PRL022: {
+    id: 'PRL022',
+    severity: 'high',
+    title: 'Remote script piped to shell in Dockerfile',
+    description: 'Dockerfile RUN instruction pipes curl/wget output directly into a shell.',
+  },
+  PRL023: {
+    id: 'PRL023',
+    severity: 'high',
+    title: 'Secret-like ENV or ARG in Dockerfile',
+    description: 'Dockerfile exposes a secret-named variable via ENV or ARG.',
+  },
+  PRL024: {
+    id: 'PRL024',
+    severity: 'medium',
+    title: 'Remote URL used with ADD in Dockerfile',
+    description: 'Dockerfile uses ADD with an unverified remote HTTP/HTTPS URL.',
+  },
+  PRL025: {
+    id: 'PRL025',
+    severity: 'high',
+    title: 'Unpinned GitHub Action reference',
+    description: 'Workflow action uses a mutable tag or branch instead of a 40-character commit SHA or sha256 digest.',
+  },
+  PRL026: {
+    id: 'PRL026',
+    severity: 'high',
+    title: 'Remote script piped to shell in workflow',
+    description: 'GitHub Actions run step pipes curl/wget output directly into a shell.',
+  },
+  PRL027: {
+    id: 'PRL027',
+    severity: 'critical',
+    title: 'Unsafe pull_request_target checkout',
+    description: 'Workflow triggered by pull_request_target checks out untrusted PR head code.',
+  },
+  PRL028: {
+    id: 'PRL028',
+    severity: 'high',
+    title: 'Overly broad workflow permissions',
+    description: 'GitHub Actions workflow grants permissions: write-all.',
+  },
+  PRL029: {
+    id: 'PRL029',
+    severity: 'critical',
+    title: 'Denied package policy violation',
+    description: 'Package matches a configured denyPackages rule.',
+  },
 });
 
 const SECRET_QUERY_KEYS = /^(?:token|auth|auth[-_]?token|access[-_]?token|private[-_]?token|api[-_]?key|apikey|key|secret|client[-_]?secret|aws[-_]?secret|github[-_]?token|npm[-_]?token|password|pat|sig|signature|x-amz-signature|x-goog-signature)$/i;
@@ -245,14 +353,35 @@ function isLocalhostHost(host) {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
 }
 
-function isInsecureOrNonRegistrySource(entry, allowedHosts) {
+function isInsecureOrNonRegistrySource(entry, allowedHosts, policy = {}) {
   if (!entry.resolved) return null;
   const body = entry.resolved.replace(/^(git|registry|sparse)\+/i, '');
   if (entry.isLocal) {
+    if (policy.blockLocal) {
+      return `uses blocked local filesystem source (${entry.resolved})`;
+    }
     // Workspace root/member entries are normal in Cargo.lock (no source) and uv.lock (virtual/editable)
     if (entry.ecosystem === 'cargo') return null;
     if (entry.ecosystem === 'uv' && /^(virtual|editable):/i.test(body)) return null;
     return `uses local filesystem source (${entry.resolved})`;
+  }
+  if (entry.isGit && policy.blockGit) {
+    return `uses blocked git dependency (${redactUrl(entry.resolved)})`;
+  }
+  if (Array.isArray(policy.allowedSchemes) && policy.allowedSchemes.length > 0 && !entry.isGit) {
+    const schemeMatch = body.match(/^([a-z][a-z0-9+.-]*:)/i);
+    if (schemeMatch) {
+      const scheme = schemeMatch[1].toLowerCase();
+      const allowed = new Set(
+        policy.allowedSchemes.map((s) => {
+          const t = String(s).trim().toLowerCase();
+          return t.endsWith(':') ? t : `${t}:`;
+        })
+      );
+      if (!allowed.has(scheme)) {
+        return `uses disallowed URL scheme "${scheme}" (${redactUrl(entry.resolved)})`;
+      }
+    }
   }
   if (/^http:\/\//i.test(body) && !isLocalhostHost(entry.host)) {
     return `uses plaintext HTTP (${redactUrl(entry.resolved)})`;
@@ -261,6 +390,11 @@ function isInsecureOrNonRegistrySource(entry, allowedHosts) {
     const isAllowed = entry.host && allowedHosts.has(entry.host);
     if (!isAllowed) {
       return `uses direct tarball URL outside allowed registries (${redactUrl(entry.resolved)})`;
+    }
+  }
+  if (policy.strictRegistry && entry.sourceType === 'registry') {
+    if (!entry.host || !allowedHosts.has(entry.host)) {
+      return `uses registry host "${entry.host ?? 'unknown'}" outside allowed registry policy (${redactUrl(entry.resolved)})`;
     }
   }
   return null;
@@ -314,7 +448,7 @@ function registryHintFor(ecosystem) {
   return 'Confirm this registry change is intentional and not caused by a stray .npmrc or dependency confusion.';
 }
 
-function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null, mode = 'audit') {
+function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null, mode = 'audit', policy = {}) {
   const findings = [];
   if (entry.hasInstallScript) {
     findings.push(
@@ -336,7 +470,7 @@ function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null, mo
       })
     );
   }
-  const sourceProblem = isInsecureOrNonRegistrySource(entry, allowedHosts);
+  const sourceProblem = isInsecureOrNonRegistrySource(entry, allowedHosts, policy);
   if (sourceProblem) {
     findings.push(
       buildFinding('PRL004', entry, {
@@ -374,7 +508,7 @@ function checkSingleEntryRisks(entry, file, allowedHosts, fromVersion = null, mo
   return findings;
 }
 
-function checkTransitionRisks(oldEntry, newEntry, file, allowedHosts) {
+function checkTransitionRisks(oldEntry, newEntry, file, allowedHosts, policy = {}) {
   const findings = [];
   const sameVersion = oldEntry.version === newEntry.version;
 
@@ -438,8 +572,8 @@ function checkTransitionRisks(oldEntry, newEntry, file, allowedHosts) {
   }
 
   // PRL004: Insecure/non-registry source newly introduced or changed
-  const newSourceProblem = isInsecureOrNonRegistrySource(newEntry, allowedHosts);
-  const oldSourceProblem = isInsecureOrNonRegistrySource(oldEntry, allowedHosts);
+  const newSourceProblem = isInsecureOrNonRegistrySource(newEntry, allowedHosts, policy);
+  const oldSourceProblem = isInsecureOrNonRegistrySource(oldEntry, allowedHosts, policy);
   if (newSourceProblem && newSourceProblem !== oldSourceProblem) {
     findings.push(
       buildFinding('PRL004', newEntry, {
@@ -585,15 +719,172 @@ function groupByName(packages) {
   return map;
 }
 
+function parsePolicy(options = {}) {
+  return {
+    strictRegistry: options.strictRegistry === true,
+    blockGit: options.blockGit === true,
+    blockLocal: options.blockLocal === true,
+    allowedSchemes: Array.isArray(options.allowedSchemes) ? options.allowedSchemes : [],
+  };
+}
+
+function matchPackagePattern(name, pattern) {
+  const p = String(pattern ?? '').trim();
+  if (!p) return false;
+  if (p.endsWith('*')) {
+    return name.startsWith(p.slice(0, -1));
+  }
+  return name === p;
+}
+
+function tokenizeSpdx(expr) {
+  const tokens = [];
+  const re = /\(|\)|\bAND\b|\bOR\b|[^\s()]+/gi;
+  let m;
+  while ((m = re.exec(expr)) !== null) {
+    tokens.push(m[0]);
+  }
+  return tokens;
+}
+
+/**
+ * Evaluate a simple SPDX license expression against a token predicate.
+ * @param {string} expr
+ * @param {(id: string) => boolean} leafFn
+ * @returns {boolean}
+ */
+function evalSpdx(expr, leafFn) {
+  const tokens = tokenizeSpdx(expr);
+  if (tokens.length === 0) return true;
+  let pos = 0;
+
+  const parseOr = () => {
+    let left = parseAnd();
+    while (pos < tokens.length && tokens[pos].toUpperCase() === 'OR') {
+      pos++;
+      const right = parseAnd();
+      left = left || right;
+    }
+    return left;
+  };
+
+  const parseAnd = () => {
+    let left = parsePrimary();
+    while (pos < tokens.length && tokens[pos].toUpperCase() === 'AND') {
+      pos++;
+      const right = parsePrimary();
+      left = left && right;
+    }
+    return left;
+  };
+
+  const parsePrimary = () => {
+    const tok = tokens[pos++];
+    if (!tok) return true;
+    if (tok === '(') {
+      const val = parseOr();
+      if (tokens[pos] === ')') pos++;
+      return val;
+    }
+    return leafFn(tok.toUpperCase());
+  };
+
+  return parseOr();
+}
+
+/**
+ * Evaluate deny-package and SPDX license policy gates (`PRL029` and `PRL019`).
+ * @param {Array<any>} entries
+ * @param {string} file
+ * @param {{ denyPackages?: string[], denyLicenses?: string[], allowLicenses?: string[] }} [options]
+ * @returns {Array<any>}
+ */
+export function checkPolicyRisks(entries, file, options = {}) {
+  const findings = [];
+  const denyPackages = (options.denyPackages ?? []).map((p) => String(p).trim()).filter(Boolean);
+  const denyLicenses = new Set((options.denyLicenses ?? []).map((l) => String(l).trim().toUpperCase()).filter(Boolean));
+  const allowLicenses = new Set((options.allowLicenses ?? []).map((l) => String(l).trim().toUpperCase()).filter(Boolean));
+
+  if (denyPackages.length === 0 && denyLicenses.size === 0 && allowLicenses.size === 0) {
+    return findings;
+  }
+
+  const emitted = new Set();
+  for (const entry of entries) {
+    if (denyPackages.length > 0 && denyPackages.some((pat) => matchPackagePattern(entry.name, pat))) {
+      const key = `PRL029:${entry.name}@${entry.version}`;
+      if (!emitted.has(key)) {
+        emitted.add(key);
+        findings.push(
+          buildFinding('PRL029', entry, {
+            file,
+            message: `${entry.name}@${entry.version} is blocked by denyPackages policy.`,
+            hint: 'Remove this dependency or update denyPackages in .prlockrc.json if explicitly approved.',
+          })
+        );
+      }
+    }
+
+    if (entry.license && (denyLicenses.size > 0 || allowLicenses.size > 0)) {
+      const lic = String(entry.license).trim();
+      let violation = null;
+      if (denyLicenses.size > 0) {
+        // Dual-licensed `MIT OR GPL-3.0-only` only fails when NO branch is free of denied licenses
+        const hasCleanOption = evalSpdx(lic, (id) => !denyLicenses.has(id));
+        if (!hasCleanOption) {
+          violation = `uses denied license "${lic}"`;
+        }
+      }
+      if (!violation && allowLicenses.size > 0) {
+        const isAllowed = evalSpdx(lic, (id) => allowLicenses.has(id));
+        if (!isAllowed) {
+          violation = `uses license "${lic}" outside allowLicenses policy`;
+        }
+      }
+      if (violation) {
+        const key = `PRL019:${entry.name}@${entry.version}`;
+        if (!emitted.has(key)) {
+          emitted.add(key);
+          findings.push(
+            buildFinding('PRL019', entry, {
+              file,
+              message: `${entry.name}@${entry.version} ${violation}.`,
+              hint: 'Replace the dependency with a compatible license or obtain legal approval before allowlisting.',
+            })
+          );
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+/**
+ * Append extra findings (OSV, behavior, typosquat, policy) to a report, re-filter, re-sort, and update summary.
+ * @param {any} report
+ * @param {Array<any>} extraFindings
+ * @param {{ ignoreRules?: string[], ignorePackages?: string[] }} [options]
+ */
+export function mergeFindingsIntoReport(report, extraFindings, options = {}) {
+  if (!extraFindings || extraFindings.length === 0) return report;
+  const combined = sortFindings(filterFindings([...report.findings, ...extraFindings], options));
+  return {
+    ...report,
+    findings: combined,
+    summary: summarize(combined, report.changes ?? [], report.summary.unchanged),
+  };
+}
+
 /**
  * Diff two parsed lockfiles and emit supply-chain risk findings.
  * @param {any} before
  * @param {any} after
- * @param {{ file?: string, allowedHosts?: string[], ignoreRules?: string[], ignorePackages?: string[], baseRef?: string | null, headRef?: string | null }} [options]
+ * @param {{ file?: string, allowedHosts?: string[], ignoreRules?: string[], ignorePackages?: string[], baseRef?: string | null, headRef?: string | null, strictRegistry?: boolean, blockGit?: boolean, blockLocal?: boolean, allowedSchemes?: string[] }} [options]
  */
 export function diffLockfiles(before, after, options = {}) {
   const file = options.file ?? `${after.ecosystem}-lockfile`;
   const allowedHosts = getAllowedHosts(after.ecosystem, options.allowedHosts);
+  const policy = parsePolicy(options);
   const oldGroups = groupByName(before.packages);
   const newGroups = groupByName(after.packages);
   const allNames = new Set([...oldGroups.keys(), ...newGroups.keys()]);
@@ -617,7 +908,7 @@ export function diffLockfiles(before, after, options = {}) {
           bump: null,
           location: entry.location,
         });
-        rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts, null, 'diff'));
+        rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts, null, 'diff', policy));
       }
       continue;
     }
@@ -647,7 +938,7 @@ export function diffLockfiles(before, after, options = {}) {
       if (oi >= 0) {
         usedOld.add(oi);
         usedNew.add(ni);
-        const f = checkTransitionRisks(oldList[oi], newList[ni], file, allowedHosts);
+        const f = checkTransitionRisks(oldList[oi], newList[ni], file, allowedHosts, policy);
         if (f.length > 0) {
           changes.push({
             kind: 'modified',
@@ -673,7 +964,7 @@ export function diffLockfiles(before, after, options = {}) {
       if (oi >= 0) {
         usedOld.add(oi);
         usedNew.add(ni);
-        const f = checkTransitionRisks(oldList[oi], newList[ni], file, allowedHosts);
+        const f = checkTransitionRisks(oldList[oi], newList[ni], file, allowedHosts, policy);
         if (f.length > 0) {
           changes.push({
             kind: 'modified',
@@ -711,7 +1002,7 @@ export function diffLockfiles(before, after, options = {}) {
         bump: cmp < 0 ? classifyBump(o.version, n.version) : null,
         location: n.location,
       });
-      rawFindings.push(...checkTransitionRisks(o, n, file, allowedHosts));
+      rawFindings.push(...checkTransitionRisks(o, n, file, allowedHosts, policy));
     }
 
     // Extra added versions for an existing package -> duplicate version notice
@@ -732,7 +1023,7 @@ export function diffLockfiles(before, after, options = {}) {
           hint: 'Deduplicate versions if possible to reduce bundle size and supply-chain surface.',
         })
       );
-      rawFindings.push(...checkSingleEntryRisks(n, file, allowedHosts, null, 'diff'));
+      rawFindings.push(...checkSingleEntryRisks(n, file, allowedHosts, null, 'diff', policy));
     }
 
     // Extra removed versions
@@ -766,16 +1057,17 @@ export function diffLockfiles(before, after, options = {}) {
 /**
  * Audit a single lockfile snapshot (baseline health check, no git diff required).
  * @param {any} lockfile
- * @param {{ file?: string, allowedHosts?: string[], ignoreRules?: string[], ignorePackages?: string[] }} [options]
+ * @param {{ file?: string, allowedHosts?: string[], ignoreRules?: string[], ignorePackages?: string[], strictRegistry?: boolean, blockGit?: boolean, blockLocal?: boolean, allowedSchemes?: string[] }} [options]
  */
 export function auditLockfile(lockfile, options = {}) {
   const file = options.file ?? `${lockfile.ecosystem}-lockfile`;
   const allowedHosts = getAllowedHosts(lockfile.ecosystem, options.allowedHosts);
+  const policy = parsePolicy(options);
   const rawFindings = [];
   const seenVersions = new Map();
 
   for (const entry of lockfile.packages) {
-    rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts));
+    rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts, null, 'audit', policy));
     if (!seenVersions.has(entry.name)) seenVersions.set(entry.name, new Set());
     const set = seenVersions.get(entry.name);
     if (set.size > 0 && !set.has(entry.version)) {
