@@ -1,4 +1,5 @@
 import { RULES, SEVERITIES } from './analyze.js';
+import { formatHtml } from './html.js';
 import { buildCycloneDxSbom } from './sbom.js';
 
 const ANSI = {
@@ -262,7 +263,7 @@ export function formatSarif(reports, options = {}) {
 
 /**
  * @param {Array<any>} reports
- * @param {'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx'} [format]
+ * @param {'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx' | 'html'} [format]
  * @param {{ color?: boolean, version?: string, sbomInputs?: Array<any> }} [options]
  * @returns {string}
  */
@@ -276,6 +277,8 @@ export function formatReport(reports, format = 'text', options = {}) {
       return formatSarif(reports, options);
     case 'cyclonedx':
       return buildCycloneDxSbom(options.sbomInputs ?? [], options);
+    case 'html':
+      return formatHtml(reports, options);
     case 'text':
     default:
       return formatText(reports, options);
