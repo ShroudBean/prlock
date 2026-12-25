@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [18, 20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: npm run pack:check
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        name: Smoke test CLI formats
+        run: |
+          node ./bin/prlock.js --from test/fixtures/npm-before-package-lock.json --to test/fixtures/npm-after-package-lock.json --format markdown --fail-on none > /dev/null
+          node ./bin/prlock.js --from test/fixtures/cargo-before-Cargo.lock --to test/fixtures/cargo-after-Cargo.lock --format sarif --fail-on none > /dev/null

@@ -1,0 +1,28 @@
+version = 1
+requires-python = ">=3.11"
+
+[[package]]
+name = "my-app"
+version = "0.1.0"
+source = { virtual = "." }
+
+[[package]]
+name = "requests"
+version = "2.31.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/requests-2.31.0.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 100 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/requests-2.31.0-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 90 },
+    { url = "https://files.pythonhosted.org/packages/requests-2.31.0-cp312-manylinux.whl", hash = "sha256:4444444444444444444444444444444444444444444444444444444444444444", size = 95 },
+]
+
+[[package]]
+name = "httpx"
+version = "0.27.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/httpx-0.27.0.tar.gz", hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", size = 120 }
+
+[[package]]
+name = "custom-git-pkg"
+version = "0.5.0"
+source = { git = "https://github.com/example/pkg.git?rev=0123456789abcdef0123456789abcdef01234567" }

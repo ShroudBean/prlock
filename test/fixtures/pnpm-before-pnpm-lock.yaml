@@ -1,0 +1,21 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+packages:
+  '@scope/pkg@1.0.0':
+    resolution: {integrity: sha512-aaa111==}
+
+  left-pad@1.3.0:
+    resolution: {integrity: sha512-bbb222==}
+
+  foo@2.0.0:
+    resolution:
+      integrity: sha512-ccc333==
+
+snapshots:
+  '@scope/pkg@1.0.0': {}
+  left-pad@1.3.0: {}
+  foo@2.0.0: {}

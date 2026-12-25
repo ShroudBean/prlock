@@ -1,0 +1,34 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+packages:
+  '@scope/pkg@1.0.0':
+    resolution: {integrity: sha512-CHANGED==}
+
+  left-pad@1.3.0:
+    resolution: {integrity: sha512-bbb222==}
+
+  foo@2.1.0:
+    resolution:
+      integrity: sha512-ddd444==
+      tarball: https://mirror.example.com/foo-2.1.0.tgz
+
+  evil-build@0.2.0:
+    resolution: {integrity: sha512-eee555==}
+    hasInstallScript: true
+
+  git-dep@1.0.0:
+    resolution:
+      repo: https://github.com/example/git-dep.git
+      commit: 0123456789abcdef0123456789abcdef01234567
+
+snapshots:
+  '@scope/pkg@1.0.0': {}
+  left-pad@1.3.0: {}
+  foo@2.1.0: {}
+  evil-build@0.2.0:
+    requiresBuild: true
+  git-dep@1.0.0: {}

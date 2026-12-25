@@ -1,0 +1,99 @@
+name: prlock
+description: Zero-dependency lockfile PR risk auditor for npm, pnpm, Cargo, and uv.
+author: Avinash Poudel
+
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  base:
+    description: Git base ref to compare against (e.g. origin/main).
+    required: false
+    default: ''
+  head:
+    description: Git head ref to compare against (e.g. HEAD).
+    required: false
+    default: 'HEAD'
+  format:
+    description: Output format (text, markdown, json, sarif).
+    required: false
+    default: 'markdown'
+  output:
+    description: Optional file path to write the report to.
+    required: false
+    default: ''
+  fail-on:
+    description: Exit 1 on findings >= severity (critical, high, medium, low, none).
+    required: false
+    default: 'high'
+  allow-host:
+    description: Additional allowed registry hosts (comma-separated).
+    required: false
+    default: ''
+  ignore:
+    description: Rule IDs to ignore (comma-separated).
+    required: false
+    default: ''
+  ignore-pkg:
+    description: Package names to ignore (comma-separated).
+    required: false
+    default: ''
+  audit:
+    description: Set to 'true' to audit current lockfiles instead of diffing git refs.
+    required: false
+    default: 'false'
+
+outputs:
+  exit-code:
+    description: Exit code returned by prlock.
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run prlock
+      id: run
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_ALLOW_HOST: ${{ inputs.allow-host }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_IGNORE_PKG: ${{ inputs.ignore-pkg }}
+        INPUT_AUDIT: ${{ inputs.audit }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        args=(--format "$INPUT_FORMAT" --fail-on "$INPUT_FAIL_ON")
+        if [ "$INPUT_AUDIT" = "true" ]; then
+          args+=(--audit)
+        else
+          if [ -n "$INPUT_BASE" ]; then args+=(--base "$INPUT_BASE"); fi
+          if [ -n "$INPUT_HEAD" ]; then args+=(--head "$INPUT_HEAD"); fi
+        fi
+        if [ -n "$INPUT_ALLOW_HOST" ]; then args+=(--allow-host "$INPUT_ALLOW_HOST"); fi
+        if [ -n "$INPUT_IGNORE" ]; then args+=(--ignore "$INPUT_IGNORE"); fi
+        if [ -n "$INPUT_IGNORE_PKG" ]; then args+=(--ignore-pkg "$INPUT_IGNORE_PKG"); fi
+
+        out_file="$INPUT_OUTPUT"
+        if [ -z "$out_file" ] && [ "$INPUT_FORMAT" = "markdown" ]; then
+          out_file="${RUNNER_TEMP}/prlock-summary.md"
+        fi
+        if [ -n "$out_file" ]; then
+          args+=(--output "$out_file")
+        fi
+
+        set +e
+        node "${ACTION_PATH}/bin/prlock.js" "${args[@]}"
+        code=$?
+        set -e
+
+        if [ "$INPUT_FORMAT" = "markdown" ] && [ -f "$out_file" ]; then
+          cat "$out_file" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        echo "exit-code=${code}" >> "$GITHUB_OUTPUT"
+        exit "$code"

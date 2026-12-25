@@ -1,0 +1,59 @@
+{
+  "name": "prlock",
+  "version": "0.1.0",
+  "description": "Zero-dependency lockfile PR risk auditor for npm, pnpm, Cargo, and uv. Turns massive lockfile diffs into concise supply-chain risk reports.",
+  "author": "Avinash Poudel",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShroudBean/prlock.git"
+  },
+  "homepage": "https://github.com/ShroudBean/prlock#readme",
+  "bugs": {
+    "url": "https://github.com/ShroudBean/prlock/issues"
+  },
+  "bin": {
+    "prlock": "./bin/prlock.js"
+  },
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "smoke": "node ./bin/prlock.js --audit test/fixtures/cargo-before-Cargo.lock",
+    "pack:check": "npm pack --dry-run"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "lockfile",
+    "security",
+    "supply-chain",
+    "diff",
+    "audit",
+    "pr",
+    "sarif",
+    "package-lock",
+    "pnpm-lock",
+    "cargo-lock",
+    "uv-lock",
+    "zero-dependency",
+    "cli"
+  ]
+}
