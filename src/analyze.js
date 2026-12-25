@@ -18,8 +18,11 @@ const HASH_STRENGTH = Object.freeze({
 const DEFAULT_ALLOWED_HOSTS = Object.freeze({
   npm: ['registry.npmjs.org', 'registry.yarnpkg.com'],
   pnpm: ['registry.npmjs.org', 'registry.yarnpkg.com'],
+  yarn: ['registry.yarnpkg.com', 'registry.npmjs.org'],
   cargo: ['crates.io', 'index.crates.io', 'static.crates.io'],
   uv: ['pypi.org', 'files.pythonhosted.org'],
+  poetry: ['pypi.org', 'files.pythonhosted.org'],
+  go: ['proxy.golang.org', 'sum.golang.org', 'github.com', 'golang.org', 'gopkg.in', 'go.uber.org'],
 });
 
 export const RULES = Object.freeze({
@@ -197,6 +200,24 @@ export const RULES = Object.freeze({
     title: 'Denied package policy violation',
     description: 'Package matches a configured denyPackages rule.',
   },
+  PRL030: {
+    id: 'PRL030',
+    severity: 'high',
+    title: 'Obfuscated sensitive API or URL',
+    description: 'Static JS deobfuscation (string folding, bracket normalization, or literal decoding) revealed a hidden sensitive API, credential access, or URL.',
+  },
+  PRL031: {
+    id: 'PRL031',
+    severity: 'high',
+    title: 'Suspicious Python package behavior',
+    description: 'Installed Python package setup.py or source performs risky install hooks, encoded exec/eval, or credential/network exfiltration.',
+  },
+  PRL032: {
+    id: 'PRL032',
+    severity: 'high',
+    title: 'Suspicious Rust build script or proc-macro',
+    description: 'Cargo build.rs or proc-macro crate runs shell/download commands or combines credential/env access with outbound network calls.',
+  },
 });
 
 const SECRET_QUERY_KEYS = /^(?:token|auth|auth[-_]?token|access[-_]?token|private[-_]?token|api[-_]?key|apikey|key|secret|client[-_]?secret|aws[-_]?secret|github[-_]?token|npm[-_]?token|password|pat|sig|signature|x-amz-signature|x-goog-signature)$/i;
@@ -360,9 +381,9 @@ function isInsecureOrNonRegistrySource(entry, allowedHosts, policy = {}) {
     if (policy.blockLocal) {
       return `uses blocked local filesystem source (${entry.resolved})`;
     }
-    // Workspace root/member entries are normal in Cargo.lock (no source) and uv.lock (virtual/editable)
+    // Workspace root/member entries are normal in Cargo.lock (no source) and uv.lock/poetry.lock (virtual/editable)
     if (entry.ecosystem === 'cargo') return null;
-    if (entry.ecosystem === 'uv' && /^(virtual|editable):/i.test(body)) return null;
+    if ((entry.ecosystem === 'uv' || entry.ecosystem === 'poetry') && /^(virtual|editable):/i.test(body)) return null;
     return `uses local filesystem source (${entry.resolved})`;
   }
   if (entry.isGit && policy.blockGit) {
@@ -442,8 +463,11 @@ function registryHintFor(ecosystem) {
   if (ecosystem === 'cargo') {
     return 'Confirm this registry change is intentional and not caused by an unexpected .cargo/config.toml source replacement or alternate registry.';
   }
-  if (ecosystem === 'uv') {
+  if (ecosystem === 'uv' || ecosystem === 'poetry') {
     return 'Confirm this registry change is intentional and not caused by an unexpected index URL in pyproject.toml/uv.toml or dependency confusion.';
+  }
+  if (ecosystem === 'go') {
+    return 'Confirm this module origin change is intentional and verify GOPROXY and GOSUMDB settings.';
   }
   return 'Confirm this registry change is intentional and not caused by a stray .npmrc or dependency confusion.';
 }
@@ -514,7 +538,7 @@ function checkTransitionRisks(oldEntry, newEntry, file, allowedHosts, policy = {
 
   // PRL001: Same-version integrity change
   if (sameVersion) {
-    if (newEntry.ecosystem === 'uv' && oldEntry.artifactHashes && newEntry.artifactHashes) {
+    if ((newEntry.ecosystem === 'uv' || newEntry.ecosystem === 'poetry' || newEntry.ecosystem === 'go') && oldEntry.artifactHashes && newEntry.artifactHashes) {
       const tampered = checkUvArtifactTamper(oldEntry, newEntry);
       if (tampered) {
         findings.push(
