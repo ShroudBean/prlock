@@ -1,0 +1,403 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { RULES, SEVERITY_ORDER } from './analyze.js';
+
+const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', 'build', '.venv', 'venv', '__pycache__']);
+const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sh|bash|zsh|dash)\b/i;
+const SECRET_ENV_NAME_RE = /(?:^|[^A-Z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY)(?:$|[^A-Z0-9])/i;
+const SHA1_PIN_RE = /@[0-9a-f]{40}(?:\s|$|#)/i;
+const DIGEST_PIN_RE = /@sha256:[0-9a-f]{64}$/i;
+
+function makeIacFinding(ruleId, file, line, message, hint) {
+  const rule = RULES[ruleId];
+  return {
+    ruleId: rule.id,
+    severity: rule.severity,
+    title: rule.title,
+    message,
+    hint,
+    ecosystem: 'iac',
+    file,
+    packageName: path.basename(file),
+    fromVersion: null,
+    toVersion: line ? `line ${line}` : null,
+    location: line ? `line:${line}` : null,
+    resolved: null,
+    line: line ?? 1,
+  };
+}
+
+function summarizeIac(findings) {
+  const bySeverity = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const f of findings) {
+    if (bySeverity[f.severity] !== undefined) bySeverity[f.severity]++;
+  }
+  return {
+    totalFindings: findings.length,
+    bySeverity,
+    added: 0,
+    removed: 0,
+    upgraded: 0,
+    downgraded: 0,
+    modified: 0,
+    duplicateAdded: 0,
+    unchanged: 1,
+  };
+}
+
+function sortIacFindings(findings) {
+  return [...findings].sort((a, b) => {
+    const sev = SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity];
+    if (sev !== 0) return sev;
+    if (a.ruleId !== b.ruleId) return a.ruleId.localeCompare(b.ruleId);
+    return (a.line ?? 0) - (b.line ?? 0);
+  });
+}
+
+function isDockerfileName(name) {
+  return name === 'Dockerfile' || name.startsWith('Dockerfile.') || name.endsWith('.Dockerfile');
+}
+
+/**
+ * Discover Dockerfiles and GitHub Actions workflow files inside `cwd`.
+ * @param {string} cwd
+ * @param {{ recursive?: boolean }} [options]
+ * @returns {Array<{ relPath: string, kind: 'dockerfile' | 'workflow' }>}
+ */
+export function discoverIacFiles(cwd, options = {}) {
+  const results = [];
+  const wfDir = path.join(cwd, '.github', 'workflows');
+  if (fs.existsSync(wfDir) && fs.statSync(wfDir).isDirectory()) {
+    for (const ent of fs.readdirSync(wfDir, { withFileTypes: true })) {
+      if (ent.isFile() && /\.ya?ml$/i.test(ent.name)) {
+        results.push({
+          relPath: path.posix.join('.github', 'workflows', ent.name),
+          kind: 'workflow',
+        });
+      }
+    }
+  }
+
+  const walk = (dir, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.isFile() && isDockerfileName(ent.name)) {
+        const relPath = path.relative(cwd, path.join(dir, ent.name)).replace(/\\/g, '/');
+        results.push({ relPath, kind: 'dockerfile' });
+      } else if (options.recursive && ent.isDirectory() && depth < 5 && !SKIP_DIRS.has(ent.name)) {
+        walk(path.join(dir, ent.name), depth + 1);
+      }
+    }
+  };
+  walk(cwd, 0);
+
+  return results.sort((a, b) => a.relPath.localeCompare(b.relPath));
+}
+
+function joinDockerfileContinuations(content) {
+  const rawLines = content.replace(/\r\n/g, '\n').split('\n');
+  const logical = [];
+  let buf = '';
+  let startLine = 1;
+  for (let i = 0; i < rawLines.length; i++) {
+    const trimmed = rawLines[i].trimEnd();
+    if (!buf) startLine = i + 1;
+    if (trimmed.endsWith('\\')) {
+      buf += `${trimmed.slice(0, -1)} `;
+    } else {
+      buf += trimmed;
+      logical.push({ line: startLine, text: buf.trim() });
+      buf = '';
+    }
+  }
+  if (buf.trim()) logical.push({ line: startLine, text: buf.trim() });
+  return logical;
+}
+
+/**
+ * Scan Dockerfile text for common Trivy-style container security misconfigurations.
+ * @param {string} content
+ * @param {string} file
+ */
+export function scanDockerfile(content, file) {
+  const instructions = joinDockerfileContinuations(content);
+  const findings = [];
+  let hasNonRootUser = false;
+  let lastUser = null;
+  let lastUserLine = null;
+  let sawFrom = false;
+  const stageNames = new Set();
+
+  for (const { line, text } of instructions) {
+    if (!text || text.startsWith('#')) continue;
+    const match = text.match(/^([A-Z]+)\s+(.*)$/i);
+    if (!match) continue;
+    const op = match[1].toUpperCase();
+    const rest = match[2].trim();
+
+    if (op === 'FROM') {
+      sawFrom = true;
+      hasNonRootUser = false;
+      lastUser = null;
+      lastUserLine = null;
+      const parts = rest.split(/\s+/).filter((p) => !p.startsWith('--'));
+      const image = parts[0] ?? '';
+      const asIdx = parts.findIndex((p) => p.toUpperCase() === 'AS');
+      if (asIdx >= 0 && parts[asIdx + 1]) stageNames.add(parts[asIdx + 1].toLowerCase());
+
+      if (image && image.toLowerCase() !== 'scratch' && !stageNames.has(image.toLowerCase()) && !image.includes('$')) {
+        const hasDigest = DIGEST_PIN_RE.test(image);
+        const tagPart = image.includes('@') ? image.split('@')[0] : image;
+        const lastColon = tagPart.lastIndexOf(':');
+        const lastSlash = tagPart.lastIndexOf('/');
+        const hasTag = lastColon > lastSlash;
+        const tag = hasTag ? tagPart.slice(lastColon + 1).toLowerCase() : '';
+        if (!hasDigest && (!hasTag || tag === 'latest')) {
+          findings.push(
+            makeIacFinding(
+              'PRL021',
+              file,
+              line,
+              `${file}:${line} uses unpinned base image "${image}".`,
+              'Pin base images to an explicit version tag and ideally a sha256 digest.'
+            )
+          );
+        }
+      }
+    } else if (op === 'USER') {
+      lastUser = rest.split(':')[0].trim().toLowerCase();
+      lastUserLine = line;
+      hasNonRootUser = lastUser !== '' && lastUser !== 'root' && lastUser !== '0';
+    } else if (op === 'RUN') {
+      if (PIPE_TO_SHELL_RE.test(rest)) {
+        findings.push(
+          makeIacFinding(
+            'PRL022',
+            file,
+            line,
+            `${file}:${line} pipes a remote download directly into a shell.`,
+            'Download the artifact separately, verify its SHA-256 checksum, then execute it.'
+          )
+        );
+      }
+    } else if (op === 'ENV' || op === 'ARG') {
+      const key = rest.split(/[\s=]/)[0] ?? '';
+      if (SECRET_ENV_NAME_RE.test(key)) {
+        findings.push(
+          makeIacFinding(
+            'PRL023',
+            file,
+            line,
+            `${file}:${line} declares secret-like ${op} "${key}".`,
+            'Pass secrets via runtime environment variables or BuildKit --mount=type=secret instead of ENV/ARG.'
+          )
+        );
+      }
+    } else if (op === 'ADD') {
+      if (/^https?:\/\//i.test(rest)) {
+        findings.push(
+          makeIacFinding(
+            'PRL024',
+            file,
+            line,
+            `${file}:${line} uses ADD with remote URL.`,
+            'Use curl/wget with explicit checksum verification instead of ADD for remote downloads.'
+          )
+        );
+      }
+    }
+  }
+
+  if (sawFrom && (!hasNonRootUser || lastUser === 'root' || lastUser === '0')) {
+    findings.push(
+      makeIacFinding(
+        'PRL020',
+        file,
+        lastUserLine ?? 1,
+        lastUser === 'root' || lastUser === '0'
+          ? `${file}:${lastUserLine} runs as root user.`
+          : `${file} does not specify a non-root USER instruction.`,
+        'Add a dedicated non-root USER before the final CMD/ENTRYPOINT.'
+      )
+    );
+  }
+
+  const sorted = sortIacFindings(findings);
+  return {
+    schemaVersion: 1,
+    mode: 'audit',
+    file,
+    ecosystem: 'iac',
+    summary: summarizeIac(sorted),
+    findings: sorted,
+    changes: [],
+  };
+}
+
+/**
+ * Scan a GitHub Actions workflow YAML for supply-chain and CI hardening issues.
+ * @param {string} content
+ * @param {string} file
+ */
+export function scanWorkflow(content, file) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const findings = [];
+  const hasPullRequestTarget =
+    /^\s*on\s*:\s*(?:pull_request_target\b|\[[^\]\n]*\bpull_request_target\b)/m.test(content) ||
+    /^\s*pull_request_target\s*(?::|$)/m.test(content);
+
+  let inRunBlock = false;
+  let runIndent = -1;
+  let inCheckout = false;
+  let checkoutIndent = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const lineNo = i + 1;
+    const stripped = raw.replace(/\s+#.*$/, '');
+    const trimmed = stripped.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = stripped.length - stripped.trimStart().length;
+
+    if (inRunBlock) {
+      if (indent > runIndent) {
+        if (PIPE_TO_SHELL_RE.test(trimmed)) {
+          findings.push(
+            makeIacFinding(
+              'PRL026',
+              file,
+              lineNo,
+              `${file}:${lineNo} pipes a remote script directly into a shell in run step.`,
+              'Download, verify checksum/signature, and then execute.'
+            )
+          );
+        }
+        continue;
+      }
+      inRunBlock = false;
+    }
+
+    if (inCheckout && indent <= checkoutIndent) {
+      inCheckout = false;
+    }
+
+    if (/^permissions\s*:\s*write-all\b/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(
+          'PRL028',
+          file,
+          lineNo,
+          `${file}:${lineNo} grants overly broad "permissions: write-all".`,
+          'Restrict GITHUB_TOKEN permissions to explicit least-privilege scopes (e.g. contents: read).'
+        )
+      );
+    }
+
+    const usesMatch = trimmed.match(/^(?:-\s*)?uses\s*:\s*["']?([^"'\s#]+)["']?/);
+    if (usesMatch) {
+      const ref = usesMatch[1];
+      if (ref.includes('actions/checkout')) {
+        inCheckout = true;
+        checkoutIndent = indent;
+      }
+      if (!ref.startsWith('./') && !ref.startsWith('../')) {
+        if (ref.startsWith('docker://')) {
+          if (!DIGEST_PIN_RE.test(ref)) {
+            findings.push(
+              makeIacFinding(
+                'PRL025',
+                file,
+                lineNo,
+                `${file}:${lineNo} uses unpinned container action "${ref}".`,
+                'Pin docker:// actions to a @sha256 digest to prevent mutable tag attacks.'
+              )
+            );
+          }
+        } else if (!SHA1_PIN_RE.test(ref)) {
+          findings.push(
+            makeIacFinding(
+              'PRL025',
+              file,
+              lineNo,
+              `${file}:${lineNo} uses mutable GitHub Action ref "${ref}".`,
+              'Pin third-party actions to a full 40-character commit SHA (with the version tag as a trailing comment).'
+            )
+          );
+        }
+      }
+    }
+
+    if (inCheckout && hasPullRequestTarget && /^ref\s*:\s*.*github\.event\.pull_request\.head\.(?:sha|ref)/i.test(trimmed)) {
+      findings.push(
+        makeIacFinding(
+          'PRL027',
+          file,
+          lineNo,
+          `${file}:${lineNo} checks out PR head code inside a pull_request_target workflow.`,
+          'Avoid checking out untrusted fork code under pull_request_target; use pull_request or isolate privileged steps.'
+        )
+      );
+    }
+
+    const runMatch = trimmed.match(/^(?:-\s*)?run\s*:\s*(.*)$/);
+    if (runMatch) {
+      const rhs = runMatch[1].trim();
+      if (rhs === '|' || rhs === '|-' || rhs === '|+' || rhs === '>' || rhs === '>-') {
+        inRunBlock = true;
+        runIndent = indent;
+      } else if (PIPE_TO_SHELL_RE.test(rhs)) {
+        findings.push(
+          makeIacFinding(
+            'PRL026',
+            file,
+            lineNo,
+            `${file}:${lineNo} pipes a remote script directly into a shell in run step.`,
+            'Download, verify checksum/signature, and then execute.'
+          )
+        );
+      }
+    }
+  }
+
+  const sorted = sortIacFindings(findings);
+  return {
+    schemaVersion: 1,
+    mode: 'audit',
+    file,
+    ecosystem: 'iac',
+    summary: summarizeIac(sorted),
+    findings: sorted,
+    changes: [],
+  };
+}
+
+/**
+ * Scan all discovered Dockerfiles and GitHub Actions workflows in `cwd`.
+ * @param {string} cwd
+ * @param {{ recursive?: boolean, ignoreRules?: string[] }} [options]
+ * @returns {Array<any>}
+ */
+export function scanIacWorkspace(cwd, options = {}) {
+  const ignoreRules = new Set((options.ignoreRules ?? []).map((r) => r.trim().toUpperCase()));
+  const files = discoverIacFiles(cwd, { recursive: options.recursive });
+  const reports = [];
+  for (const item of files) {
+    const full = path.join(cwd, item.relPath);
+    const content = fs.readFileSync(full, 'utf8');
+    const report =
+      item.kind === 'dockerfile'
+        ? scanDockerfile(content, item.relPath)
+        : scanWorkflow(content, item.relPath);
+    if (ignoreRules.size > 0) {
+      report.findings = report.findings.filter((f) => !ignoreRules.has(f.ruleId.toUpperCase()));
+      report.summary = summarizeIac(report.findings);
+    }
+    reports.push(report);
+  }
+  return reports;
+}
