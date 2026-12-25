@@ -226,4 +226,30 @@ describe('CLI integration', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('renders standalone HTML report via --format html', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prlock-html-'));
+    try {
+      const htmlPath = path.join(tmp, 'report.html');
+      const res = runCli([
+        '--from',
+        path.join(fixturesDir, 'npm-before-package-lock.json'),
+        '--to',
+        path.join(fixturesDir, 'npm-after-package-lock.json'),
+        '--format',
+        'html',
+        '--output',
+        htmlPath,
+        '--fail-on',
+        'none',
+      ]);
+      assert.equal(res.status, 0);
+      const html = fs.readFileSync(htmlPath, 'utf8');
+      assert.ok(html.startsWith('<!doctype html>'));
+      assert.ok(html.includes('PRL001'));
+      assert.ok(!html.includes('supersecretpass'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

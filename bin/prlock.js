@@ -32,7 +32,7 @@ import {
 import { detectEcosystem, parseLockfile } from '../src/parsers.js';
 import { buildCycloneDxSbom } from '../src/sbom.js';
 
-const VALID_FORMATS = new Set(['text', 'markdown', 'json', 'sarif', 'cyclonedx']);
+const VALID_FORMATS = new Set(['text', 'markdown', 'json', 'sarif', 'cyclonedx', 'html']);
 const VALID_FAIL_ON = new Set(['critical', 'high', 'medium', 'low', 'none']);
 
 const pkgJsonPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
@@ -53,7 +53,8 @@ Usage:
   prlock --all [--online]
 
 Supported lockfiles:
-  package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, Cargo.lock, uv.lock
+  package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock,
+  Cargo.lock, uv.lock, poetry.lock, go.sum
 
 Core options:
   --base <ref>             Git base ref to compare against (auto-detected if omitted)
@@ -63,7 +64,7 @@ Core options:
   --audit                  Audit current lockfile(s) without diffing
   --all                    Enable lockfile + typosquat + --scan-code + --scan-iac (offline)
   --only-new               In diff mode, only check added/changed packages for OSV/license/code/typosquat
-  --format <fmt>           Output: text | markdown | json | sarif | cyclonedx (default: text)
+  --format <fmt>           Output: text | markdown | json | sarif | cyclonedx | html (default: text)
   --output <file>          Write formatted report to a file instead of stdout
   --sbom <file>            Also write a CycloneDX 1.5 SBOM JSON to <file>
   --fail-on <sev>          Exit 1 on >= severity: critical | high | medium | low | none (default: high)
@@ -94,7 +95,7 @@ Vulnerability & threat intelligence (OSV-Scanner / KEV / EPSS):
 
 Code behavior & IaC (Socket / Trivy):
   --typosquat              Check package names for typosquatting (auto-enabled with --all)
-  --scan-code              Statically inspect installed node_modules code & install scripts
+  --scan-code              Statically inspect installed JS, Python (.venv), and Cargo crate code
   --scan-iac               Scan Dockerfiles and .github/workflows/*.yml|yaml
 
   -h, --help               Show this help
@@ -224,7 +225,7 @@ async function main() {
   const config = loadConfig(opts.cwd, opts.config);
   const format = opts.format ?? config.format ?? 'text';
   if (!VALID_FORMATS.has(format)) {
-    throw new Error(`Invalid format "${format}". Expected: text, markdown, json, sarif, cyclonedx`);
+    throw new Error(`Invalid format "${format}". Expected: text, markdown, json, sarif, cyclonedx, html`);
   }
   const failOn = opts.failOn ?? config.failOn ?? 'high';
   if (!VALID_FAIL_ON.has(failOn)) {

@@ -34,6 +34,9 @@ export {
 export {
   detectTyposquat,
   checkTyposquats,
+  deobfuscateJsSnippet,
+  scanPythonSource,
+  scanCargoSource,
   scanInstalledPackages,
 } from './src/behavior.js';
 
@@ -48,6 +51,10 @@ export {
   buildPurl,
   buildCycloneDxSbom,
 } from './src/sbom.js';
+
+export {
+  formatHtml,
+} from './src/html.js';
 
 export {
   formatReport,

@@ -1,6 +1,6 @@
-export type Ecosystem = 'npm' | 'pnpm' | 'cargo' | 'uv' | 'iac';
+export type Ecosystem = 'npm' | 'pnpm' | 'yarn' | 'cargo' | 'uv' | 'poetry' | 'go' | 'iac';
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
-export type Format = 'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx';
+export type Format = 'text' | 'markdown' | 'json' | 'sarif' | 'cyclonedx' | 'html';
 
 export interface PackageEntry {
   ecosystem: Exclude<Ecosystem, 'iac'>;
@@ -191,6 +191,9 @@ export function buildOsvFindings(
 
 export function detectTyposquat(name: string, ecosystem: string): string | null;
 export function checkTyposquats(entries: PackageEntry[], file: string): Finding[];
+export function deobfuscateJsSnippet(src: string): { normalized: string; revealed: string[] };
+export function scanPythonSource(content: string, relPath: string, isSetupPy?: boolean): string | null;
+export function scanCargoSource(content: string, relPath: string, isBuildRs?: boolean): string | null;
 export function scanInstalledPackages(
   baseDir: string,
   entries: PackageEntry[],
@@ -214,6 +217,10 @@ export function buildCycloneDxSbom(
   options?: { version?: string }
 ): string;
 
+export function formatHtml(
+  reports: LockfileReport[],
+  options?: { version?: string }
+): string;
 export function formatReport(
   reports: LockfileReport[],
   format?: Format,
