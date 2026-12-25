@@ -193,6 +193,7 @@ function parseNpmLockfile(content) {
         integrityAlgo: detectIntegrityAlgo(integrity),
         hasInstallScript: entry.hasInstallScript === true,
         inBundle: entry.inBundle === true,
+        license: typeof entry.license === 'string' && entry.license.trim() ? entry.license.trim() : null,
         dev: entry.dev === true,
         optional: entry.optional === true,
         location: key,
