@@ -34,6 +34,7 @@ describe('formatters', () => {
   it('renders markdown table with collapsible package changes', () => {
     const out = formatMarkdown([sampleReport()]);
     assert.ok(out.includes('## prlock — Lockfile Risk Summary'));
+    assert.ok(out.includes('| Added | Removed | Upgraded | Downgraded | Modified | Duplicates | Risks |'));
     assert.ok(out.includes('| Severity | Rule | Package | Finding |'));
     assert.ok(out.includes('<details><summary>Package changes'));
     assert.ok(!out.includes('supersecretpass'));

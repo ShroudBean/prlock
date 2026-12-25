@@ -58,6 +58,7 @@ function extractHost(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const cleaned = rawUrl
     .replace(/^(git|registry|sparse)\+/i, '')
+    .replace(/^ssh:\/\/([^@/:]+)@([^/:]+):([^/])/, 'ssh://$1@$2/$3')
     .replace(/^git@([^:]+):/, 'ssh://git@$1/');
   try {
     const parsed = new URL(cleaned);
@@ -218,6 +219,7 @@ function parseNpmLockfile(content) {
           integrity,
           integrityAlgo: detectIntegrityAlgo(integrity),
           hasInstallScript: entry.hasInstallScript === true,
+          inBundle: entry.inBundle === true,
           dev: entry.dev === true,
           optional: entry.optional === true,
           location,
@@ -261,11 +263,18 @@ function unquoteYaml(raw) {
 function stripYamlComment(line) {
   let inSingle = false;
   let inDouble = false;
+  let escaped = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && line[i - 1] !== '\\') inDouble = !inDouble;
-    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = true;
+    else if (ch === '#' && !inSingle && (i === 0 || /\s/.test(line[i - 1]))) {
       return line.slice(0, i);
     }
   }
@@ -306,11 +315,18 @@ function parsePnpmPackageKey(rawKey) {
 function splitYamlEntry(trimmed) {
   let inSingle = false;
   let inDouble = false;
+  let escaped = false;
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && trimmed[i - 1] !== '\\') inDouble = !inDouble;
-    else if (ch === ':' && !inSingle && !inDouble) {
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = true;
+    else if (ch === ':' && !inSingle) {
       const next = trimmed[i + 1];
       if (next === undefined || next === ' ' || next === '\t') {
         return [trimmed.slice(0, i).trim(), trimmed.slice(i + 1).trim()];
@@ -331,12 +347,20 @@ function parseYamlFlowMap(flow) {
   let token = '';
   let inSingle = false;
   let inDouble = false;
+  let escaped = false;
   const parts = [];
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && inner[i - 1] !== '\\') inDouble = !inDouble;
-    if (ch === ',' && !inSingle && !inDouble) {
+    if (inDouble) {
+      token += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = true;
+    if (ch === ',' && !inSingle) {
       parts.push(token);
       token = '';
     } else {
@@ -393,13 +417,38 @@ function stripJsonTrailingCommas(raw) {
  * @param {Map<string, boolean>} buildFlags
  * @returns {string | null}
  */
+function normalizePnpmBuildKey(rawKey) {
+  let k = unquoteYaml(rawKey).trim();
+  if (k.startsWith('/')) k = k.slice(1);
+  const parenIdx = k.indexOf('(');
+  return parenIdx > 0 ? k.slice(0, parenIdx) : k;
+}
+
+function mergePnpmPackage(byKey, parsed) {
+  const existing = byKey.get(parsed.rawKey);
+  if (!existing) {
+    byKey.set(parsed.rawKey, parsed);
+    return;
+  }
+  byKey.set(parsed.rawKey, {
+    ...existing,
+    version: existing.version && existing.version !== '0.0.0' ? existing.version : parsed.version,
+    resolved: existing.resolved ?? parsed.resolved,
+    integrity: existing.integrity ?? parsed.integrity,
+    hasInstallScript: existing.hasInstallScript || parsed.hasInstallScript,
+    hasPinnedCommit: existing.hasPinnedCommit || parsed.hasPinnedCommit,
+    dev: existing.dev && parsed.dev,
+    optional: existing.optional && parsed.optional,
+  });
+}
+
 function parsePnpmJsonDoc(doc, byKey, buildFlags) {
   const json = JSON.parse(stripJsonTrailingCommas(doc));
   const lockfileVersion = json?.lockfileVersion != null ? String(json.lockfileVersion) : null;
   if (json?.snapshots && typeof json.snapshots === 'object' && !Array.isArray(json.snapshots)) {
     for (const [k, snap] of Object.entries(json.snapshots)) {
       if (snap && (snap.requiresBuild === true || snap.hasInstallScript === true)) {
-        buildFlags.set(k, true);
+        buildFlags.add(normalizePnpmBuildKey(k));
       }
     }
   }
@@ -430,7 +479,7 @@ function parsePnpmJsonDoc(doc, byKey, buildFlags) {
       const snapBuild =
         Array.isArray(entry.snapshots) &&
         entry.snapshots.some((s) => s && (s.requiresBuild === true || s.hasInstallScript === true));
-      const parsed = {
+      mergePnpmPackage(byKey, {
         rawKey,
         name,
         version: typeof entry.version === 'string' && entry.version ? entry.version : version,
@@ -442,11 +491,7 @@ function parsePnpmJsonDoc(doc, byKey, buildFlags) {
         dev: entry.dev === true,
         optional: entry.optional === true,
         hasPinnedCommit,
-      };
-      const existing = byKey.get(rawKey);
-      if (!existing || (!existing.integrity && parsed.integrity) || (!existing.resolved && parsed.resolved)) {
-        byKey.set(rawKey, parsed);
-      }
+      });
     }
   }
   return lockfileVersion;
@@ -499,10 +544,7 @@ function parsePnpmYamlDoc(doc, byKey, buildFlags) {
       collectingFlow = false;
       currentResFlow = '';
     }
-    const existing = byKey.get(current.rawKey);
-    if (!existing || (!existing.integrity && current.integrity) || (!existing.resolved && current.resolved)) {
-      byKey.set(current.rawKey, current);
-    }
+    mergePnpmPackage(byKey, current);
     current = null;
     inResolution = false;
     resolutionIndent = -1;
@@ -612,7 +654,7 @@ function parsePnpmYamlDoc(doc, byKey, buildFlags) {
         const entry = splitYamlEntry(trimmed);
         if (entry && (entry[0] === 'requiresBuild' || entry[0] === 'hasInstallScript')) {
           if (unquoteYaml(entry[1]) === 'true') {
-            buildFlags.set(snapKey, true);
+            buildFlags.add(normalizePnpmBuildKey(snapKey));
           }
         }
       }
@@ -634,7 +676,7 @@ function parsePnpmLockfile(content) {
     .map((d) => d.trim())
     .filter(Boolean);
   const byKey = new Map();
-  const buildFlags = new Map();
+  const buildFlags = new Set();
   let lockfileVersion = null;
 
   for (const doc of docs) {
@@ -652,9 +694,7 @@ function parsePnpmLockfile(content) {
     }
     const cls = classifySource(resolved, 'pnpm');
     const isPinnedGit = cls.isGit ? cls.isPinnedGit || pkg.hasPinnedCommit : false;
-    const snapFlag =
-      buildFlags.get(pkg.rawKey) ||
-      [...buildFlags.keys()].some((k) => k.startsWith(`${pkg.rawKey}(`));
+    const snapFlag = buildFlags.has(normalizePnpmBuildKey(pkg.rawKey));
     packages.push({
       ecosystem: 'pnpm',
       name: pkg.name,
@@ -682,11 +722,18 @@ function parsePnpmLockfile(content) {
 function stripTomlComment(line) {
   let inDouble = false;
   let inSingle = false;
+  let escaped = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (ch === '"' && !inSingle && line[i - 1] !== '\\') inDouble = !inDouble;
-    else if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '#' && !inDouble && !inSingle) return line.slice(0, i);
+    if (inDouble) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === '"') inDouble = !inSingle;
+    else if (ch === "'") inSingle = !inSingle;
+    else if (ch === '#' && !inSingle) return line.slice(0, i);
   }
   return line;
 }
@@ -725,13 +772,21 @@ function parseTomlInlineTable(raw) {
   let buf = '';
   let inDouble = false;
   let inSingle = false;
+  let escaped = false;
   let depth = 0;
   const parts = [];
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
-    if (ch === '"' && !inSingle && inner[i - 1] !== '\\') inDouble = !inDouble;
-    else if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (!inDouble && !inSingle) {
+    if (inDouble) {
+      buf += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === '"' && !inSingle) inDouble = true;
+    else if (ch === "'") inSingle = !inSingle;
+    else if (!inSingle) {
       if (ch === '{' || ch === '[') depth++;
       else if (ch === '}' || ch === ']') depth--;
       else if (ch === ',' && depth === 0) {
@@ -764,22 +819,30 @@ function parseTomlPackages(content) {
   let version = null;
   const packages = [];
   let current = null;
+  let inSubTable = false;
   let bracketDepth = 0;
   let arrayKey = null;
   let arrayBuf = '';
 
   const flushArray = () => {
-    if (current && arrayKey === 'wheels') {
+    if (current && !inSubTable && arrayKey === 'wheels') {
       const tables = [];
       let depth = 0;
       let start = -1;
       let inDouble = false;
       let inSingle = false;
+      let escaped = false;
       for (let i = 0; i < arrayBuf.length; i++) {
         const ch = arrayBuf[i];
-        if (ch === '"' && !inSingle && arrayBuf[i - 1] !== '\\') inDouble = !inDouble;
-        else if (ch === "'" && !inDouble) inSingle = !inSingle;
-        else if (!inDouble && !inSingle) {
+        if (inDouble) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inDouble = false;
+          continue;
+        }
+        if (ch === '"' && !inSingle) inDouble = true;
+        else if (ch === "'") inSingle = !inSingle;
+        else if (!inSingle) {
           if (ch === '{') {
             if (depth === 0) start = i;
             depth++;
@@ -806,11 +869,18 @@ function parseTomlPackages(content) {
       arrayBuf += ` ${line}`;
       let inDouble = false;
       let inSingle = false;
+      let escaped = false;
       for (let i = 0; i < line.length; i++) {
         const ch = line[i];
-        if (ch === '"' && !inSingle && line[i - 1] !== '\\') inDouble = !inDouble;
-        else if (ch === "'" && !inDouble) inSingle = !inSingle;
-        else if (!inDouble && !inSingle) {
+        if (inDouble) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inDouble = false;
+          continue;
+        }
+        if (ch === '"' && !inSingle) inDouble = true;
+        else if (ch === "'") inSingle = !inSingle;
+        else if (!inSingle) {
           if (ch === '[') bracketDepth++;
           else if (ch === ']') bracketDepth--;
         }
@@ -825,15 +895,23 @@ function parseTomlPackages(content) {
     if (line === '[[package]]') {
       if (current) packages.push(current);
       current = {};
+      inSubTable = false;
       continue;
     }
     if (line.startsWith('[')) {
-      if (current && !line.startsWith('[[package.')) {
-        packages.push(current);
-        current = null;
+      if (current && (line.startsWith('[package.') || line.startsWith('[[package.'))) {
+        inSubTable = true;
+      } else {
+        if (current) {
+          packages.push(current);
+          current = null;
+        }
+        inSubTable = false;
       }
       continue;
     }
+
+    if (inSubTable) continue;
 
     const eqIdx = line.indexOf('=');
     if (eqIdx <= 0) continue;
@@ -849,11 +927,18 @@ function parseTomlPackages(content) {
       let depth = 0;
       let inDouble = false;
       let inSingle = false;
+      let escaped = false;
       for (let i = 0; i < val.length; i++) {
         const ch = val[i];
-        if (ch === '"' && !inSingle && val[i - 1] !== '\\') inDouble = !inDouble;
-        else if (ch === "'" && !inDouble) inSingle = !inSingle;
-        else if (!inDouble && !inSingle) {
+        if (inDouble) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inDouble = false;
+          continue;
+        }
+        if (ch === '"' && !inSingle) inDouble = true;
+        else if (ch === "'") inSingle = !inSingle;
+        else if (!inSingle) {
           if (ch === '[') depth++;
           else if (ch === ']') depth--;
         }

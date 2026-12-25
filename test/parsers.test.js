@@ -169,6 +169,64 @@ snapshots:
     assert.equal(parsed.packages.find((p) => p.name === 'real-dep').inBundle, false);
   });
 
+  it('merges multi-doc pnpm entries without losing integrity, resolved, or install-script flags', () => {
+    const multi = `---
+lockfileVersion: '9.0'
+packages:
+  foo@1.0.0:
+    resolution: {integrity: sha512-keepme==}
+    requiresBuild: true
+---
+lockfileVersion: '9.0'
+packages:
+  foo@1.0.0:
+    resolution: {tarball: https://mirror.example.com/foo-1.0.0.tgz}
+snapshots:
+  /foo@1.0.0(react@18.2.0):
+    requiresBuild: true
+`;
+    const parsed = parseLockfile(multi, 'pnpm-lock.yaml');
+    assert.equal(parsed.packages.length, 1);
+    assert.equal(parsed.packages[0].integrity, 'sha512-keepme==');
+    assert.equal(parsed.packages[0].resolved, 'https://mirror.example.com/foo-1.0.0.tgz');
+    assert.equal(parsed.packages[0].hasInstallScript, true);
+  });
+
+  it('ignores [package.metadata] sub-tables in uv.lock without closing [[package]] and parses git+ssh colon syntax', () => {
+    const uv = `version = 1
+
+[[package]]
+name = "demo"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[package.metadata]
+name = "wrong-name"
+version = "9.9.9"
+
+wheels = [
+  { url = "https://files.pythonhosted.org/packages/demo-1.0.0.whl", hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+]
+`;
+    const parsed = parseLockfile(uv, 'uv.lock');
+    assert.equal(parsed.packages.length, 1);
+    assert.equal(parsed.packages[0].name, 'demo');
+    assert.equal(parsed.packages[0].version, '1.0.0');
+
+    const npmGit = JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        'node_modules/scp-dep': {
+          version: '1.0.0',
+          resolved: 'git+ssh://git@github.com:org/repo.git#0123456789abcdef0123456789abcdef01234567',
+        },
+      },
+    });
+    const gitParsed = parseLockfile(npmGit, 'package-lock.json');
+    assert.equal(gitParsed.packages[0].host, 'github.com');
+    assert.equal(gitParsed.packages[0].isPinnedGit, true);
+  });
+
   it('parses Cargo.lock workspace, registry, and git packages', () => {
     const parsed = parseLockfile(readFixture('cargo-after-Cargo.lock'), 'Cargo.lock');
     assert.equal(parsed.ecosystem, 'cargo');

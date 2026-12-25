@@ -91,7 +91,7 @@ export const RULES = Object.freeze({
   },
 });
 
-const SECRET_QUERY_KEYS = /^(?:token|auth|auth_token|access_token|api_key|apikey|key|secret|password|sig|signature|x-amz-signature)$/i;
+const SECRET_QUERY_KEYS = /^(?:token|auth|auth[-_]?token|access[-_]?token|private[-_]?token|api[-_]?key|apikey|key|secret|client[-_]?secret|aws[-_]?secret|github[-_]?token|npm[-_]?token|password|pat|sig|signature|x-amz-signature|x-goog-signature)$/i;
 
 /**
  * Redact embedded credentials and sensitive query parameters from URLs.
@@ -116,7 +116,10 @@ export function redactUrl(rawUrl) {
     }
     return `${prefix}${parsed.toString()}`;
   } catch {
-    return rawUrl.replace(/\/\/([^/@\s]+):([^/@\s]+)@/, '//***:***@');
+    return rawUrl
+      .replace(/\/\/([^/@\s:]+):([^/@\s]+)@/, '//***:***@')
+      .replace(/\/\/(?!git@)([^/@\s:]+)@/, '//***@')
+      .replace(/([?&](?:token|auth|auth[-_]?token|access[-_]?token|private[-_]?token|api[-_]?key|apikey|key|secret|client[-_]?secret|aws[-_]?secret|github[-_]?token|npm[-_]?token|password|pat|sig|signature|x-amz-signature|x-goog-signature)=)[^&#\s]*/gi, '$1***');
   }
 }
 

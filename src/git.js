@@ -58,8 +58,8 @@ export function readFileAtRef(cwd, ref, filePath) {
 export function getChangedLockfiles(cwd, baseRef, headRef, useWorkingTree) {
   try {
     const args = useWorkingTree
-      ? ['diff', '--name-only', '--diff-filter=ACMR', baseRef]
-      : ['diff', '--name-only', '--diff-filter=ACMR', `${baseRef}...${headRef}`];
+      ? ['-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=ACMR', baseRef]
+      : ['-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=ACMR', `${baseRef}...${headRef}`];
     const out = runGit(cwd, args);
     const set = new Set();
     for (const line of out.split(/\r?\n/)) {
@@ -70,7 +70,7 @@ export function getChangedLockfiles(cwd, baseRef, headRef, useWorkingTree) {
     }
     // Also include untracked lockfiles when checking working tree
     if (useWorkingTree) {
-      const untracked = runGit(cwd, ['ls-files', '--others', '--exclude-standard']);
+      const untracked = runGit(cwd, ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard']);
       for (const line of untracked.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (trimmed && LOCKFILE_PATTERNS.includes(path.basename(trimmed))) {

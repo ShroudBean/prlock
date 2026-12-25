@@ -151,7 +151,12 @@ function main() {
     }
     const fromPath = path.resolve(opts.cwd, opts.from);
     const toPath = path.resolve(opts.cwd, opts.to);
-    const eco = detectEcosystem(toPath) ?? detectEcosystem(fromPath);
+    const fromEco = detectEcosystem(fromPath);
+    const toEco = detectEcosystem(toPath);
+    if (fromEco && toEco && fromEco !== toEco) {
+      throw new Error(`Ecosystem mismatch: "${opts.from}" is ${fromEco}, "${opts.to}" is ${toEco}.`);
+    }
+    const eco = toEco ?? fromEco;
     if (!eco) {
       throw new Error(`Could not detect lockfile ecosystem from "${opts.from}" or "${opts.to}".`);
     }

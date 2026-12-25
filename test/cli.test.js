@@ -102,9 +102,17 @@ describe('CLI integration', () => {
     }
   });
 
-  it('returns exit code 2 for invalid flags or missing config', () => {
+  it('returns exit code 2 for invalid flags, missing config, or mismatched ecosystems', () => {
     assert.equal(runCli(['--wat']).status, 2);
     assert.equal(runCli(['--format', 'xml', '--audit']).status, 2);
     assert.equal(runCli(['--config', 'nope.json', '--audit']).status, 2);
+    const mismatch = runCli([
+      '--from',
+      path.join(fixturesDir, 'cargo-before-Cargo.lock'),
+      '--to',
+      path.join(fixturesDir, 'npm-after-package-lock.json'),
+    ]);
+    assert.equal(mismatch.status, 2);
+    assert.ok(mismatch.stderr.includes('Ecosystem mismatch'));
   });
 });

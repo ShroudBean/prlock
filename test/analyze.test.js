@@ -28,12 +28,18 @@ describe('compareVersions', () => {
 
 describe('redactUrl', () => {
   it('masks userinfo and secret query parameters without leaking tokens', () => {
-    const out = redactUrl('https://alice:secret123@private.example.com/a.tgz?token=tok_abc&foo=bar');
+    const out = redactUrl('https://alice:secret123@private.example.com/a.tgz?token=tok_abc&private_token=pt_1&access-token=at_2&foo=bar');
     assert.ok(!out.includes('alice'));
     assert.ok(!out.includes('secret123'));
     assert.ok(!out.includes('tok_abc'));
+    assert.ok(!out.includes('pt_1'));
+    assert.ok(!out.includes('at_2'));
     assert.ok(out.includes('foo=bar'));
     assert.ok(out.includes('token=***'));
+
+    const fallback = redactUrl('https://ghp_secret@bad host/a.tgz?access_token=xyz999');
+    assert.ok(!fallback.includes('ghp_secret'));
+    assert.ok(!fallback.includes('xyz999'));
   });
 });
 

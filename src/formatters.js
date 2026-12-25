@@ -115,11 +115,11 @@ export function formatMarkdown(reports) {
 
     if (report.mode === 'diff') {
       lines.push(
-        '| Added | Removed | Upgraded | Downgraded | Duplicates | Risks |'
+        '| Added | Removed | Upgraded | Downgraded | Modified | Duplicates | Risks |'
       );
-      lines.push('| ---: | ---: | ---: | ---: | ---: | ---: |');
+      lines.push('| ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
       lines.push(
-        `| ${s.added} | ${s.removed} | ${s.upgraded} | ${s.downgraded} | ${s.duplicateAdded} | ${s.totalFindings} |`
+        `| ${s.added} | ${s.removed} | ${s.upgraded} | ${s.downgraded} | ${s.modified} | ${s.duplicateAdded} | ${s.totalFindings} |`
       );
       lines.push('');
     } else {
