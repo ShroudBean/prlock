@@ -14,7 +14,7 @@
     "url": "https://github.com/ShroudBean/prlock/issues"
   },
   "bin": {
-    "prlock": "./bin/prlock.js"
+    "prlock": "bin/prlock.js"
   },
   "main": "./index.js",
   "types": "./index.d.ts",
