@@ -62,12 +62,20 @@ function isKubernetesManifest(content) {
   return /^\s*apiVersion\s*:/m.test(content) && /^\s*kind\s*:\s*(?:Pod|Deployment|DaemonSet|StatefulSet|Job|CronJob|ReplicaSet)\b/m.test(content);
 }
 
+function isComposeFile(name) {
+  return /^(?:docker-)?compose(?:\.[a-z0-9_-]+)?\.ya?ml$/i.test(name);
+}
+
+function isCloudFormationTemplate(content) {
+  return /^\s*AWSTemplateFormatVersion\s*:/m.test(content) || (/^\s*Resources\s*:/m.test(content) && /\bType\s*:\s*AWS::/m.test(content));
+}
+
 /**
  * Discover Dockerfiles, GitHub Actions workflows, Terraform `.tf`, Kubernetes YAML,
- * and Helm chart templates/values inside `cwd`.
+ * Helm charts, Docker Compose files, and AWS CloudFormation templates inside `cwd`.
  * @param {string} cwd
  * @param {{ recursive?: boolean }} [options]
- * @returns {Array<{ relPath: string, kind: 'dockerfile' | 'workflow' | 'terraform' | 'kubernetes' | 'helm' }>}
+ * @returns {Array<{ relPath: string, kind: 'dockerfile' | 'workflow' | 'terraform' | 'kubernetes' | 'helm' | 'compose' | 'cloudformation' }>}
  */
 export function discoverIacFiles(cwd, options = {}) {
   const results = [];
@@ -100,13 +108,17 @@ export function discoverIacFiles(cwd, options = {}) {
         } else if (ent.name.endsWith('.tf')) {
           results.push({ relPath, kind: 'terraform' });
         } else if (/\.ya?ml$/i.test(ent.name) && !relPath.startsWith('.github/workflows/')) {
-          if (isHelmChartDir && (relPath.includes('/templates/') || /^templates\//.test(relPath) || /^values.*\.ya?ml$/i.test(ent.name))) {
+          if (isComposeFile(ent.name)) {
+            results.push({ relPath, kind: 'compose' });
+          } else if (isHelmChartDir && (relPath.includes('/templates/') || /^templates\//.test(relPath) || /^values.*\.ya?ml$/i.test(ent.name))) {
             results.push({ relPath, kind: 'helm' });
           } else {
             try {
               const sample = fs.readFileSync(full, 'utf8').slice(0, 8192);
               if (isKubernetesManifest(sample)) {
                 results.push({ relPath, kind: 'kubernetes' });
+              } else if (isCloudFormationTemplate(sample)) {
+                results.push({ relPath, kind: 'cloudformation' });
               }
             } catch {
               // skip unreadable
@@ -616,8 +628,59 @@ export function scanKubernetesYaml(content, file, kind = 'kubernetes') {
 }
 
 /**
+ * Scan Docker Compose or AWS CloudFormation YAML (`PRL040`).
+ * @param {string} content
+ * @param {string} file
+ * @param {'compose' | 'cloudformation'} kind
+ */
+export function scanComposeOrCloudFormation(content, file, kind) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const findings = [];
+  for (let i = 0; i < lines.length; i++) {
+    const lineNo = i + 1;
+    const trimmed = lines[i].replace(/\s+#.*$/, '').trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (kind === 'compose') {
+      if (/^privileged\s*:\s*true\b/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} enables privileged: true in Docker Compose.`, 'Remove privileged: true and grant minimal capabilities.'));
+      }
+      if (/^network_mode\s*:\s*["']?host["']?\b/i.test(trimmed) || /^pid\s*:\s*["']?host["']?\b/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} shares host namespace (${trimmed}) in Docker Compose.`, 'Use isolated bridge networks and PID namespaces.'));
+      }
+      if (/docker\.sock/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} mounts the Docker socket into a container.`, 'Mounting docker.sock grants root-equivalent host access; avoid or use a restricted socket proxy.'));
+      }
+      if (/^\-\s*["']?(?:0\.0\.0\.0:)?(?:22|3389|5432|3306|6379|27017):/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} exposes sensitive port on all interfaces (${trimmed}).`, 'Bind to 127.0.0.1:<port> for local development.'));
+      }
+    } else {
+      if (/CidrIp\s*:\s*["']?0\.0\.0\.0\/0["']?/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} opens CloudFormation ingress to 0.0.0.0/0.`, 'Restrict CidrIp to trusted networks.'));
+      }
+      if (/AccessControl\s*:\s*["']?PublicRead(?:Write)?["']?/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} sets public S3 AccessControl in CloudFormation.`, 'Use Private ACL with PublicAccessBlockConfiguration.'));
+      }
+      if (/StorageEncrypted\s*:\s*false\b/i.test(trimmed) || /Encrypted\s*:\s*false\b/i.test(trimmed)) {
+        findings.push(makeIacFinding('PRL040', file, lineNo, `${file}:${lineNo} disables encryption at rest in CloudFormation.`, 'Enable encryption for storage and databases.'));
+      }
+    }
+  }
+  const sorted = sortIacFindings(findings);
+  return {
+    schemaVersion: 1,
+    mode: 'audit',
+    file,
+    ecosystem: 'iac',
+    summary: summarizeIac(sorted),
+    findings: sorted,
+    changes: [],
+  };
+}
+
+/**
  * Scan all discovered Dockerfiles, GitHub Actions workflows, Terraform `.tf`,
- * Kubernetes manifests, and Helm templates/values in `cwd`.
+ * Kubernetes manifests, Helm templates/values, Docker Compose, and CloudFormation in `cwd`.
  * @param {string} cwd
  * @param {{ recursive?: boolean, ignoreRules?: string[] }} [options]
  * @returns {Array<any>}
@@ -633,6 +696,7 @@ export function scanIacWorkspace(cwd, options = {}) {
     if (item.kind === 'dockerfile') report = scanDockerfile(content, item.relPath);
     else if (item.kind === 'workflow') report = scanWorkflow(content, item.relPath);
     else if (item.kind === 'terraform') report = scanTerraform(content, item.relPath);
+    else if (item.kind === 'compose' || item.kind === 'cloudformation') report = scanComposeOrCloudFormation(content, item.relPath, item.kind);
     else report = scanKubernetesYaml(content, item.relPath, item.kind);
     if (ignoreRules.size > 0) {
       report.findings = report.findings.filter((f) => !ignoreRules.has(f.ruleId.toUpperCase()));
