@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { RULES } from './analyze.js';
 
@@ -93,7 +94,8 @@ function damerauLevenshtein(a, b) {
 }
 
 function normalizeEcoGroup(ecosystem) {
-  if (ecosystem === 'pnpm') return 'npm';
+  if (ecosystem === 'pnpm' || ecosystem === 'yarn') return 'npm';
+  if (ecosystem === 'poetry') return 'uv';
   return ecosystem;
 }
 
@@ -269,10 +271,253 @@ function makeFinding(ruleId, entry, file, message, hint) {
   };
 }
 
+const CONCEALED_API_CHECKS = [
+  { re: /\b(?:global|globalThis|window)\.eval\b|\beval\s*\(/, label: 'eval' },
+  { re: /\bnew\s+Function\s*\(|\b(?:global|globalThis|window)\.Function\b/, label: 'Function constructor' },
+  { re: /\bchild_process\b/, label: 'child_process' },
+  { re: /process\.env\.[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|AUTH|CREDENTIAL)\b/i, label: 'secret env access' },
+  { re: /(?:\.ssh|\.aws|\.npmrc|\.pypirc|id_rsa|keychain)/i, label: 'credential path' },
+  { re: /\bhttps?:\/\/(?:discord(?:app)?\.com\/api\/webhooks|hooks\.slack\.com\/services|api\.telegram\.org\/bot|pastebin\.com\/raw|webhook\.site|oastify\.com)/i, label: 'webhook/paste URL' },
+  { re: /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sh|bash|zsh|dash)\b/i, label: 'curl/wget piped to shell' },
+];
+
 /**
- * Inspect installed JS package code and lifecycle scripts statically (never executes code).
- * Also collects SPDX license metadata from installed `package.json` files.
- * @param {string} baseDir Directory containing `node_modules/`
+ * Lightweight static JS literal deobfuscator (never executes code).
+ * Folds hex/unicode escapes, string concatenation, bracket property lookups,
+ * numeric String.fromCharCode calls, and printable Buffer.from(..., 'base64') literals.
+ * @param {string} src
+ * @returns {{ normalized: string, revealed: string[] }}
+ */
+export function deobfuscateJsSnippet(src) {
+  if (!src || typeof src !== 'string') return { normalized: '', revealed: [] };
+  let out = src;
+
+  // 1. Decode \xNN and printable ASCII \u00NN escapes
+  out = out.replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => {
+    const code = Number.parseInt(h, 16);
+    return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : `\\x${h}`;
+  });
+  out = out.replace(/\\u00([2-7][0-9a-fA-F])/g, (_, h) => {
+    return String.fromCharCode(Number.parseInt(h, 16));
+  });
+
+  // 2. Decode pure-numeric String.fromCharCode(101, 118, 97, 108)
+  out = out.replace(/String\.fromCharCode\s*\(([0-9,\s]+)\)/g, (full, args) => {
+    const parts = args.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 0 || parts.length > 256) return full;
+    const codes = parts.map((p) => Number.parseInt(p, 10));
+    if (codes.some((c) => !Number.isFinite(c) || c < 0x20 || c > 0x7e)) return full;
+    return JSON.stringify(String.fromCharCode(...codes));
+  });
+
+  // 3. Fold adjacent string literal concatenations (up to 4 passes for chained concats)
+  for (let pass = 0; pass < 4; pass++) {
+    const next = out.replace(
+      /(['"])([^"'\\\r\n]{0,120})\1\s*\+\s*(['"])([^"'\\\r\n]{0,120})\3/g,
+      (_, q, a, _q2, b) => `${q}${a}${b}${q}`
+    );
+    if (next === out) break;
+    out = next;
+  }
+
+  // 4. Fold simple ['a','b','c'].join('') string arrays
+  out = out.replace(/\[((?:\s*['"][^"'\\\r\n]{0,32}['"]\s*,?){2,32})\]\.join\(\s*(['"])\2\s*\)/g, (full, inner) => {
+    const items = [];
+    for (const m of inner.matchAll(/['"]([^"'\\\r\n]{0,32})['"]/g)) items.push(m[1]);
+    return items.length >= 2 ? JSON.stringify(items.join('')) : full;
+  });
+
+  // 5. Normalize bracket property lookups on known globals/objects (including process.env['KEY'])
+  out = out.replace(
+    /\b(global|globalThis|window|process|self)\s*\[\s*(['"])([a-zA-Z_$][a-zA-Z0-9_$]*)\2\s*\]/g,
+    (_, obj, _q, prop) => `${obj}.${prop}`
+  );
+  out = out.replace(
+    /\b(process\.env)\s*\[\s*(['"])([a-zA-Z_$][a-zA-Z0-9_$]*)\2\s*\]/g,
+    (_, obj, _q, prop) => `${obj}.${prop}`
+  );
+
+  // 6. Decode standalone printable base64 Buffer.from / atob literals
+  const decodedBlobs = [];
+  out.replace(
+    /(?:Buffer\.from\s*\(\s*(['"])([A-Za-z0-9+/=]{12,512})\1\s*,\s*['"]base64['"]\s*\)|atob\s*\(\s*(['"])([A-Za-z0-9+/=]{12,512})\3\s*\))/g,
+    (_, _q1, b1, _q2, b2) => {
+      const b64 = b1 ?? b2;
+      try {
+        const txt = Buffer.from(b64, 'base64').toString('utf8');
+        if (txt.length >= 4 && /^[\x09\x0a\x0d\x20-\x7e]+$/.test(txt)) {
+          decodedBlobs.push(txt);
+        }
+      } catch {
+        // ignore invalid base64
+      }
+      return '';
+    }
+  );
+  if (decodedBlobs.length > 0) {
+    out += `\n${decodedBlobs.join('\n')}`;
+  }
+
+  const revealed = [];
+  for (const check of CONCEALED_API_CHECKS) {
+    if (!check.re.test(src) && check.re.test(out)) {
+      revealed.push(check.label);
+    }
+  }
+  return { normalized: out, revealed };
+}
+
+const PY_CMD_HOOK_RE = /\bcmdclass\s*=|\bclass\s+\w+\s*\(\s*(?:install|develop|egg_info)\s*\)/;
+const PY_EXEC_DECODE_RE = /\b(?:eval|exec)\s*\([^)]*(?:b64decode|decompress|codecs\.decode|fromhex)\b/i;
+const PY_DOWNLOAD_EXEC_RE = /\b(?:os\.system|os\.popen|subprocess\.(?:Popen|run|call|check_output))\s*\([^)]*(?:curl|wget|powershell|certutil|base64\s+-d)/i;
+const PY_CRED_RE = /(?:\.ssh|\.aws|\.pypirc|\.npmrc|id_rsa|credentials\.json|keychain|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|GITHUB_TOKEN|NPM_TOKEN)/i;
+const PY_NET_RE = /\b(?:urllib\.request|requests\.(?:post|put|get)|httpx\.(?:post|put|get)|http\.client|socket\.(?:socket|create_connection))\b|discord(?:app)?\.com\/api\/webhooks|api\.telegram\.org\/bot/i;
+
+/**
+ * Statically inspect a Python file (setup.py or package source) for suspicious behavior.
+ * @param {string} content
+ * @param {string} relPath
+ * @param {boolean} isSetupPy
+ * @returns {string | null} Short reason string if suspicious, else null.
+ */
+export function scanPythonSource(content, relPath, isSetupPy = false) {
+  if (PY_EXEC_DECODE_RE.test(content)) {
+    return `${relPath} executes dynamically decoded/decompressed payload`;
+  }
+  if (PY_DOWNLOAD_EXEC_RE.test(content)) {
+    return `${relPath} runs shell downloader or encoded command via os/subprocess`;
+  }
+  if (PY_CRED_RE.test(content) && PY_NET_RE.test(content)) {
+    return `${relPath} reads credential paths/tokens and performs outbound network calls in the same file`;
+  }
+  if (isSetupPy && PY_CMD_HOOK_RE.test(content) && (PY_NET_RE.test(content) || /\b(?:os\.system|subprocess\.)\b/.test(content))) {
+    return `${relPath} defines an install-time cmdclass hook invoking network or shell commands`;
+  }
+  return null;
+}
+
+const RS_SHELL_CMD_RE = /Command::new\s*\(\s*["'](?:sh|bash|zsh|curl|wget|powershell|powershell\.exe|cmd|cmd\.exe)["']\s*\)/i;
+const RS_CRED_RE = /(?:\.ssh|\.aws|\.cargo\/credentials|\.npmrc|id_rsa|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|NPM_TOKEN|OPENAI_API_KEY|CARGO_REGISTRY_TOKEN)/i;
+const RS_NET_RE = /\b(?:reqwest|ureq|surf|hyper::Client|TcpStream::connect)\b|discord(?:app)?\.com\/api\/webhooks|api\.telegram\.org\/bot|Command::new\s*\(\s*["'](?:curl|wget)["']\s*\)/i;
+const RS_PROC_MACRO_RE = /#\[proc_macro(?:_derive|_attribute)?\b/;
+
+/**
+ * Statically inspect a Rust `build.rs` or proc-macro `src/lib.rs`.
+ * @param {string} content
+ * @param {string} relPath
+ * @param {boolean} isBuildRs
+ * @returns {string | null} Short reason string if suspicious, else null.
+ */
+export function scanCargoSource(content, relPath, isBuildRs = false) {
+  if (!isBuildRs && !RS_PROC_MACRO_RE.test(content)) return null;
+  if (RS_CRED_RE.test(content) && RS_NET_RE.test(content)) {
+    return `${relPath} accesses credential paths/tokens and performs outbound network calls`;
+  }
+  if (RS_SHELL_CMD_RE.test(content) && /\b(?:https?:\/\/|curl|wget|powershell|base64)\b/i.test(content)) {
+    return `${relPath} spawns shell/downloader command with remote or encoded execution`;
+  }
+  return null;
+}
+
+function findPythonSitePackages(baseDir) {
+  const candidates = [];
+  for (const venvName of ['.venv', 'venv', '.env']) {
+    const winSp = path.join(baseDir, venvName, 'Lib', 'site-packages');
+    if (fs.existsSync(winSp)) candidates.push(winSp);
+    const posixLib = path.join(baseDir, venvName, 'lib');
+    if (fs.existsSync(posixLib)) {
+      try {
+        for (const ent of fs.readdirSync(posixLib, { withFileTypes: true })) {
+          if (ent.isDirectory() && ent.name.startsWith('python')) {
+            const sp = path.join(posixLib, ent.name, 'site-packages');
+            if (fs.existsSync(sp)) candidates.push(sp);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return candidates;
+}
+
+function findCargoRegistrySrcDirs() {
+  const cargoHome = process.env.CARGO_HOME || path.join(os.homedir(), '.cargo');
+  const regSrc = path.join(cargoHome, 'registry', 'src');
+  if (!fs.existsSync(regSrc)) return [];
+  try {
+    return fs.readdirSync(regSrc, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => path.join(regSrc, e.name));
+  } catch {
+    return [];
+  }
+}
+
+function readPythonDistLicense(sitePkgDir, pkgName, pkgVer) {
+  const norm = pkgName.toLowerCase().replace(/[-_.]+/g, '_');
+  const exact = path.join(sitePkgDir, `${norm}-${pkgVer}.dist-info`, 'METADATA');
+  if (!fs.existsSync(exact)) return null;
+  try {
+    const text = fs.readFileSync(exact, 'utf8');
+    const expr = text.match(/^License-Expression:\s*(.+)$/im);
+    if (expr && expr[1].trim()) return expr[1].trim();
+    const lic = text.match(/^License:\s*(.+)$/im);
+    if (lic && lic[1].trim() && lic[1].trim().length <= 60 && !/\bUNKNOWN\b/i.test(lic[1])) {
+      return lic[1].trim();
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function readCargoLicense(crateDir) {
+  const toml = path.join(crateDir, 'Cargo.toml');
+  if (!fs.existsSync(toml)) return null;
+  try {
+    const text = fs.readFileSync(toml, 'utf8');
+    const m = text.match(/^\s*license\s*=\s*["']([^"']+)["']/m);
+    if (m) return m[1].trim();
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function collectFilesByExt(dir, exts, maxFiles = 20) {
+  const out = [];
+  const walk = (cur, depth) => {
+    if (out.length >= maxFiles || depth > 3) return;
+    let items;
+    try {
+      items = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of items) {
+      if (out.length >= maxFiles) return;
+      if (ent.name === '__pycache__' || ent.name === 'tests' || ent.name === 'test' || ent.name === '.git') continue;
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) walk(full, depth + 1);
+      else if (ent.isFile() && exts.has(path.extname(ent.name).toLowerCase())) {
+        try {
+          if (fs.statSync(full).size <= MAX_FILE_BYTES) out.push(full);
+        } catch {
+          // skip
+        }
+      }
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+/**
+ * Inspect installed JS (`node_modules/`), Python (`.venv`/`venv` site-packages),
+ * and Cargo (`$CARGO_HOME/registry/src`) packages statically (never executes code).
+ * Also collects SPDX license metadata from installed manifests/METADATA.
+ * @param {string} baseDir Directory containing lockfile / venv / node_modules
  * @param {Array<any>} entries
  * @param {string} file Lockfile label for findings
  * @returns {{ findings: Array<any>, scannedPackages: number, skippedPackages: number, licenses: Map<string, string> }}
@@ -284,8 +529,107 @@ export function scanInstalledPackages(baseDir, entries, file) {
   let skippedPackages = 0;
   const visitedDirs = new Set();
 
+  let pySiteDirs = null;
+  let cargoRegDirs = null;
+
   for (const entry of entries) {
-    if (entry.ecosystem !== 'npm' && entry.ecosystem !== 'pnpm') {
+    if (entry.ecosystem === 'uv' || entry.ecosystem === 'poetry') {
+      if (pySiteDirs === null) pySiteDirs = findPythonSitePackages(baseDir);
+      let pkgRoot = null;
+      let spUsed = null;
+      const norm = entry.name.toLowerCase().replace(/[-_.]+/g, '_');
+      for (const sp of pySiteDirs) {
+        for (const cand of [path.join(sp, norm), path.join(sp, entry.name)]) {
+          if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+            pkgRoot = cand;
+            spUsed = sp;
+            break;
+          }
+        }
+        if (pkgRoot) break;
+      }
+      if (!pkgRoot) {
+        skippedPackages++;
+        continue;
+      }
+      scannedPackages++;
+      const lic = readPythonDistLicense(spUsed, entry.name, entry.version);
+      if (lic) licenses.set(`${entry.name}@${entry.version}`, lic);
+
+      const pyFiles = collectFilesByExt(pkgRoot, new Set(['.py']), 20);
+      const localSetup = entry.isLocal ? path.join(baseDir, 'setup.py') : null;
+      if (localSetup && fs.existsSync(localSetup)) pyFiles.unshift(localSetup);
+      for (const full of pyFiles) {
+        let content;
+        try { content = fs.readFileSync(full, 'utf8'); } catch { continue; }
+        const rel = path.relative(pkgRoot, full).replace(/\\/g, '/');
+        const reason = scanPythonSource(content, rel, path.basename(full) === 'setup.py');
+        if (reason) {
+          findings.push(
+            makeFinding(
+              'PRL031',
+              entry,
+              file,
+              `${entry.name}@${entry.version}: ${reason}.`,
+              'Review this Python file before installing or running it in a privileged environment.'
+            )
+          );
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (entry.ecosystem === 'cargo') {
+      if (cargoRegDirs === null) cargoRegDirs = findCargoRegistrySrcDirs();
+      let crateDir = null;
+      for (const reg of cargoRegDirs) {
+        const cand = path.join(reg, `${entry.name}-${entry.version}`);
+        if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+          crateDir = cand;
+          break;
+        }
+      }
+      if (!crateDir) {
+        skippedPackages++;
+        continue;
+      }
+      scannedPackages++;
+      const lic = readCargoLicense(crateDir);
+      if (lic) licenses.set(`${entry.name}@${entry.version}`, lic);
+
+      const targets = [
+        { p: path.join(crateDir, 'build.rs'), isBuildRs: true },
+        { p: path.join(crateDir, 'src', 'lib.rs'), isBuildRs: false },
+      ];
+      for (const t of targets) {
+        if (!fs.existsSync(t.p)) continue;
+        let content;
+        try {
+          if (fs.statSync(t.p).size > MAX_FILE_BYTES) continue;
+          content = fs.readFileSync(t.p, 'utf8');
+        } catch {
+          continue;
+        }
+        const rel = path.relative(crateDir, t.p).replace(/\\/g, '/');
+        const reason = scanCargoSource(content, rel, t.isBuildRs);
+        if (reason) {
+          findings.push(
+            makeFinding(
+              'PRL032',
+              entry,
+              file,
+              `${entry.name}@${entry.version}: ${reason}.`,
+              'Inspect this crate build script or proc-macro before running cargo build.'
+            )
+          );
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (entry.ecosystem !== 'npm' && entry.ecosystem !== 'pnpm' && entry.ecosystem !== 'yarn') {
       skippedPackages++;
       continue;
     }
@@ -351,8 +695,23 @@ export function scanInstalledPackages(baseDir, entries, file) {
         continue;
       }
       const rel = path.relative(pkgDir, fullPath).replace(/\\/g, '/');
+      const { normalized, revealed } = deobfuscateJsSnippet(content);
+      const scanText = normalized || content;
 
-      if (!emittedRules.has('PRL016') && SENSITIVE_SOURCE_RE.test(content) && NETWORK_SINK_RE.test(content)) {
+      if (!emittedRules.has('PRL030') && revealed.length > 0) {
+        emittedRules.add('PRL030');
+        findings.push(
+          makeFinding(
+            'PRL030',
+            entry,
+            file,
+            `${entry.name}@${entry.version} (${rel}) obfuscates sensitive behavior (${revealed.join(', ')}).`,
+            'Manually review the encoded or split strings before running or installing this package.'
+          )
+        );
+      }
+
+      if (!emittedRules.has('PRL016') && SENSITIVE_SOURCE_RE.test(scanText) && NETWORK_SINK_RE.test(scanText)) {
         emittedRules.add('PRL016');
         findings.push(
           makeFinding(
@@ -365,7 +724,7 @@ export function scanInstalledPackages(baseDir, entries, file) {
         );
       }
 
-      const hasDynamicDecode = DYNAMIC_EXEC_RE.test(content) && OBFUSCATION_DECODE_RE.test(content);
+      const hasDynamicDecode = DYNAMIC_EXEC_RE.test(scanText) && OBFUSCATION_DECODE_RE.test(content);
       const hasHexBlob = HEX_BLOB_RE.test(content);
       const isInstallScriptFile = scriptFileSet.has(path.normalize(fullPath));
       const longestLine = isInstallScriptFile
