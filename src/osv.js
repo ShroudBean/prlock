@@ -9,8 +9,11 @@ const FIRST_EPSS_URL = 'https://api.first.org/data/v1/epss';
 const OSV_ECOSYSTEM_MAP = Object.freeze({
   npm: 'npm',
   pnpm: 'npm',
+  yarn: 'npm',
   cargo: 'crates.io',
   uv: 'PyPI',
+  poetry: 'PyPI',
+  go: 'Go',
 });
 
 /**

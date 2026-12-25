@@ -15,7 +15,7 @@ const SRI_ALGO_MAP = Object.freeze({
  */
 export function buildPurl(entry) {
   const ver = encodeURIComponent(entry.version ?? '0.0.0');
-  if (entry.ecosystem === 'npm' || entry.ecosystem === 'pnpm') {
+  if (entry.ecosystem === 'npm' || entry.ecosystem === 'pnpm' || entry.ecosystem === 'yarn') {
     if (entry.name.startsWith('@') && entry.name.includes('/')) {
       const [scope, pkg] = entry.name.split('/', 2);
       return `pkg:npm/${encodeURIComponent(scope)}/${encodeURIComponent(pkg)}@${ver}`;
@@ -25,9 +25,12 @@ export function buildPurl(entry) {
   if (entry.ecosystem === 'cargo') {
     return `pkg:cargo/${encodeURIComponent(entry.name)}@${ver}`;
   }
-  if (entry.ecosystem === 'uv') {
+  if (entry.ecosystem === 'uv' || entry.ecosystem === 'poetry') {
     const norm = String(entry.name).toLowerCase().replace(/[-_.]+/g, '-');
     return `pkg:pypi/${encodeURIComponent(norm)}@${ver}`;
+  }
+  if (entry.ecosystem === 'go') {
+    return `pkg:golang/${entry.name}@${ver}`;
   }
   return `pkg:generic/${encodeURIComponent(entry.name)}@${ver}`;
 }
@@ -47,6 +50,11 @@ function toCycloneDxHash(integrity) {
   if (uv) {
     const alg = SRI_ALGO_MAP[uv[1].toLowerCase()];
     if (alg) return { alg, content: uv[2].toLowerCase() };
+  }
+  const goHash = trimmed.match(/^h1:(.+)$/i);
+  if (goHash) {
+    const hex = Buffer.from(goHash[1], 'base64').toString('hex');
+    if (hex) return { alg: 'SHA-256', content: hex };
   }
   if (/^[0-9a-f]{64}$/i.test(trimmed)) {
     return { alg: 'SHA-256', content: trimmed.toLowerCase() };

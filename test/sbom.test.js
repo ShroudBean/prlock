@@ -6,8 +6,11 @@ describe('CycloneDX 1.5 SBOM generator', () => {
   it('builds spec-compliant purls for npm, scoped npm, cargo, and pypi', () => {
     assert.equal(buildPurl({ ecosystem: 'npm', name: 'lodash', version: '4.17.21' }), 'pkg:npm/lodash@4.17.21');
     assert.equal(buildPurl({ ecosystem: 'pnpm', name: '@scope/pkg', version: '1.2.3' }), 'pkg:npm/%40scope/pkg@1.2.3');
+    assert.equal(buildPurl({ ecosystem: 'yarn', name: 'chalk', version: '5.3.0' }), 'pkg:npm/chalk@5.3.0');
     assert.equal(buildPurl({ ecosystem: 'cargo', name: 'serde', version: '1.0.210' }), 'pkg:cargo/serde@1.0.210');
     assert.equal(buildPurl({ ecosystem: 'uv', name: 'My_Pkg', version: '0.5.0' }), 'pkg:pypi/my-pkg@0.5.0');
+    assert.equal(buildPurl({ ecosystem: 'poetry', name: 'Requests', version: '2.32.3' }), 'pkg:pypi/requests@2.32.3');
+    assert.equal(buildPurl({ ecosystem: 'go', name: 'github.com/gin-gonic/gin', version: 'v1.10.0' }), 'pkg:golang/github.com/gin-gonic/gin@v1.10.0');
   });
 
   it('emits valid CycloneDX 1.5 JSON with hashes, licenses, and enriched vulnerabilities', () => {
