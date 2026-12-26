@@ -10,6 +10,24 @@ const SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py'
 const MAX_SOURCE_FILES = 600;
 const MAX_SOURCE_BYTES = 256 * 1024;
 
+function extractGoImports(text) {
+  // Strip block and line comments so commented-out imports aren't counted
+  const cleaned = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const imports = [];
+  // Multi-line `import ( ... )` blocks
+  for (const block of cleaned.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
+    for (const line of block[1].split(/\r?\n/)) {
+      const m = line.match(/^\s*(?:[a-zA-Z0-9_.]+\s+)?["`]([a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+\/[^"`\s]+)["`]/);
+      if (m) imports.push(m[1]);
+    }
+  }
+  // Single-line `import [alias] "path"`
+  for (const m of cleaned.matchAll(/^\s*import\s+(?:[a-zA-Z0-9_.]+\s+)?["`]([a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+\/[^"`\s]+)["`]/gm)) {
+    imports.push(m[1]);
+  }
+  return imports;
+}
+
 function normalizeJsSpec(spec) {
   if (!spec || spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('node:')) return null;
   if (spec.startsWith('@')) {
@@ -61,8 +79,8 @@ export function collectImportedPackages(cwd) {
           imported.add(`py:${name}`);
         }
       } else if (ext === '.go') {
-        for (const m of text.matchAll(/"([a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+\/[^"\s]+)"/g)) {
-          imported.add(`go:${m[1]}`);
+        for (const mod of extractGoImports(text)) {
+          imported.add(`go:${mod}`);
         }
       } else if (ext === '.rs') {
         for (const m of text.matchAll(/^\s*(?:pub\s+)?(?:use|extern\s+crate)\s+([a-zA-Z0-9_]+)/gm)) {

@@ -4,15 +4,17 @@ import { RULES } from './analyze.js';
 
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'target', 'dist', 'build', '.venv', 'venv',
-  '__pycache__', '.next', 'coverage', 'vendor',
+  '__pycache__', '.next', 'coverage', 'vendor', 'test', 'tests', '__tests__', 'fixtures', 'testdata',
 ]);
 const BINARY_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.tar',
   '.gz', '.tgz', '.woff', '.woff2', '.ttf', '.eot', '.mp3', '.mp4', '.wasm',
   '.exe', '.dll', '.so', '.dylib', '.bin', '.pyc', '.class',
+  '.svg', '.map', '.lock', '.sum', '.csv', '.tsv', '.snap',
 ]);
 const MAX_FILES = 1500;
 const MAX_BYTES = 512 * 1024;
+const ANY_SECRET_HINT_RE = /(?:AKIA|ASIA|gh[pousr]_|github_pat_|sk-(?:proj-|ant-|[A-Za-z0-9_-]{32})|xox[baprs]-|(?:sk|rk)_live_|AIza|PRIVATE KEY)/;
 
 const SECRET_PATTERNS = [
   { name: 'AWS Access Key ID', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
@@ -44,7 +46,17 @@ export function maskSecret(raw) {
  * @param {string} file
  * @returns {Array<any>}
  */
+function isPlaceholderSecret(raw) {
+  if (raw.includes('PRIVATE KEY')) return false;
+  // Strip common prefixes (sk-, sk-proj-, ghp_, etc.) before checking repeated-char dummies
+  const body = raw.replace(/^(?:sk-(?:proj-|ant-|live-)?|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|AIza)/, '');
+  if (/^(.)\1{10,}$/i.test(body)) return true;
+  if (/^(?:x{8,}|0{8,}|example|placeholder|changeme|your[_-]?key)/i.test(body)) return true;
+  return false;
+}
+
 export function scanTextForSecrets(content, file) {
+  if (!content || !ANY_SECRET_HINT_RE.test(content)) return [];
   const findings = [];
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const rule = RULES.PRL041;
@@ -57,6 +69,7 @@ export function scanTextForSecrets(content, file) {
       pat.re.lastIndex = 0;
       let m;
       while ((m = pat.re.exec(line)) !== null) {
+        if (isPlaceholderSecret(m[0])) continue;
         const masked = maskSecret(m[0]);
         const key = `${pat.name}:${i + 1}:${masked}`;
         if (seen.has(key)) continue;

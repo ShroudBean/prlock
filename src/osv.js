@@ -306,15 +306,31 @@ export function loadEpssFile(filePath) {
   return map;
 }
 
-async function fetchJson(url, options = {}) {
-  const res = await fetch(url, {
-    ...options,
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} from ${url}`);
+async function fetchJson(url, options = {}, retries = 2, timeoutMs = 25000) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1) * (attempt + 1)));
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${url}`);
+      }
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1) * (attempt + 1)));
+        continue;
+      }
+    }
   }
-  return res.json();
+  throw lastErr;
 }
 
 async function runWithConcurrency(items, limit, worker) {
@@ -353,6 +369,8 @@ export async function queryOsvOnline(entries) {
   const vulnIds = new Set();
   const BATCH_SIZE = 200;
 
+  let succeededBatches = 0;
+  let lastBatchErr = null;
   for (let i = 0; i < list.length; i += BATCH_SIZE) {
     const chunk = list.slice(i, i + BATCH_SIZE);
     const body = {
@@ -361,11 +379,18 @@ export async function queryOsvOnline(entries) {
         package: { name: entry.name, ecosystem: osvEco },
       })),
     };
-    const data = await fetchJson(`${OSV_API_BASE}/querybatch`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    let data;
+    try {
+      data = await fetchJson(`${OSV_API_BASE}/querybatch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      succeededBatches++;
+    } catch (err) {
+      lastBatchErr = err;
+      continue;
+    }
     const results = Array.isArray(data?.results) ? data.results : [];
     for (let j = 0; j < chunk.length; j++) {
       const vulns = Array.isArray(results[j]?.vulns) ? results[j].vulns : [];
@@ -375,6 +400,9 @@ export async function queryOsvOnline(entries) {
         for (const id of ids) vulnIds.add(id);
       }
     }
+  }
+  if (list.length > 0 && succeededBatches === 0 && lastBatchErr) {
+    throw lastBatchErr;
   }
 
   const vulnDetails = new Map();
@@ -432,14 +460,19 @@ export function queryOsvOffline(entries, dbRecords) {
  * @returns {Promise<Set<string>>}
  */
 export async function fetchKevOnline() {
-  const data = await fetchJson(CISA_KEV_URL);
-  const set = new Set();
-  if (Array.isArray(data?.vulnerabilities)) {
-    for (const v of data.vulnerabilities) {
-      if (v?.cveID) set.add(String(v.cveID).toUpperCase());
+  try {
+    const data = await fetchJson(CISA_KEV_URL, {}, 2, 20000);
+    const set = new Set();
+    if (Array.isArray(data?.vulnerabilities)) {
+      for (const v of data.vulnerabilities) {
+        if (v?.cveID) set.add(String(v.cveID).toUpperCase());
+      }
     }
+    return set;
+  } catch (err) {
+    process.stderr.write(`prlock warning: CISA KEV enrichment skipped (${err.message}).\n`);
+    return new Set();
   }
-  return set;
 }
 
 /**
@@ -454,16 +487,20 @@ export async function fetchEpssOnline(cveIds) {
   for (let i = 0; i < unique.length; i += CHUNK) {
     const batch = unique.slice(i, i + CHUNK);
     const url = `${FIRST_EPSS_URL}?cve=${encodeURIComponent(batch.join(','))}`;
-    const data = await fetchJson(url);
-    if (Array.isArray(data?.data)) {
-      for (const item of data.data) {
-        if (item?.cve && item.epss != null) {
-          map.set(String(item.cve).toUpperCase(), {
-            epss: Number(item.epss),
-            percentile: item.percentile != null ? Number(item.percentile) : null,
-          });
+    try {
+      const data = await fetchJson(url, {}, 2, 20000);
+      if (Array.isArray(data?.data)) {
+        for (const item of data.data) {
+          if (item?.cve && item.epss != null) {
+            map.set(String(item.cve).toUpperCase(), {
+              epss: Number(item.epss),
+              percentile: item.percentile != null ? Number(item.percentile) : null,
+            });
+          }
         }
       }
+    } catch (err) {
+      process.stderr.write(`prlock warning: EPSS enrichment batch skipped (${err.message}).\n`);
     }
   }
   return map;

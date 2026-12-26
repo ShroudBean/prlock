@@ -49,7 +49,7 @@ npx prlock --scan-iac --recursive
 
 ---
 
-## Rules (`PRL001`–`PRL029`)
+## Rules (`PRL001`–`PRL041`)
 
 ### Lockfile diff & provenance
 | ID | Severity | Title | What it detects |
@@ -209,7 +209,7 @@ jobs:
       - uses: actions/checkout@<40-char-sha> # v4
         with:
           fetch-depth: 0
-      - uses: ShroudBean/prlock@<40-char-sha> # v0.2.0
+      - uses: ShroudBean/prlock@<40-char-sha> # v0.5.1
         with:
           base: origin/${{ github.base_ref }}
           head: HEAD
@@ -232,7 +232,7 @@ Full TypeScript declarations are bundled in `index.d.ts`, exporting lockfile par
 
 ## Honest Scope & Limitations
 
-- **Zero-dependency CLI boundaries (honest):** `prlock v0.4.0` scans **OCI/Docker tarballs** for Alpine APK and Debian/Ubuntu DPKG OS packages, Terraform/Kubernetes/Helm IaC, JS AST indirection, registry reputation, reachability, fix plans, compliance controls, and optional hardened Docker/Podman dry-runs — it does **not** include RPM BerkeleyDB/SQLite parsing, a hosted multi-tenant SaaS server (SSO/RBAC/Jira/Slack), or commercial 24/7 SLAs (export `--format sarif` for GitHub Security tab or `--format cyclonedx` for Dependency-Track).
+- **Zero-dependency CLI boundaries (honest):** `prlock v0.5.1` scans **OCI/Docker tarballs** for Alpine APK and Debian/Ubuntu DPKG OS packages, Terraform/Kubernetes/Helm IaC, JS AST indirection, registry reputation, reachability, fix plans, compliance controls, and optional hardened Docker/Podman dry-runs — it does **not** include RPM BerkeleyDB/SQLite parsing, a hosted multi-tenant SaaS server (SSO/RBAC/Jira/Slack), or commercial 24/7 SLAs (export `--format sarif` for GitHub Security tab or `--format cyclonedx` for Dependency-Track).
 - **Heuristic behavior analysis vs hosted threat intel:** `--scan-code` and `--typosquat` run fast static checks locally without any account or telemetry, which catches common malicious patterns but cannot replace dynamic sandboxing or full-registry graph analysis.
 - **Installed source scanning scope:** `--scan-code` statically inspects JS `node_modules/`, Python `.venv`/`venv` site-packages (and local `setup.py`), and Rust cached crates under `$CARGO_HOME/registry/src` (`build.rs` and proc-macros). Go module source scanning is not yet implemented.
 - **License coverage:** reads `license` from `package-lock.json` v2/v3, installed JS `package.json`, Python `.dist-info/METADATA`, and Rust `Cargo.toml` when `--scan-code` runs.

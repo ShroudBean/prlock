@@ -1143,21 +1143,28 @@ export function auditLockfile(lockfile, options = {}) {
   const policy = parsePolicy(options);
   const rawFindings = [];
   const seenVersions = new Map();
+  const sampleEntryByName = new Map();
 
   for (const entry of lockfile.packages) {
     rawFindings.push(...checkSingleEntryRisks(entry, file, allowedHosts, null, 'audit', policy));
-    if (!seenVersions.has(entry.name)) seenVersions.set(entry.name, new Set());
-    const set = seenVersions.get(entry.name);
-    if (set.size > 0 && !set.has(entry.version)) {
+    if (!seenVersions.has(entry.name)) {
+      seenVersions.set(entry.name, new Set());
+      sampleEntryByName.set(entry.name, entry);
+    }
+    seenVersions.get(entry.name).add(entry.version);
+  }
+
+  // Emit at most one PRL009 finding per package in audit mode (instead of N-1 duplicates)
+  for (const [name, set] of seenVersions.entries()) {
+    if (set.size > 1) {
       rawFindings.push(
-        buildFinding('PRL009', entry, {
+        buildFinding('PRL009', sampleEntryByName.get(name), {
           file,
-          message: `${entry.name} has multiple versions locked (${[...set, entry.version].join(', ')}).`,
+          message: `${name} has multiple versions locked (${[...set].join(', ')}).`,
           hint: 'Consider deduplicating dependencies to shrink attack surface.',
         })
       );
     }
-    set.add(entry.version);
   }
 
   const findings = sortFindings(filterFindings(rawFindings, options));

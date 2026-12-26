@@ -44,25 +44,49 @@ function parseWwwAuthenticate(header) {
   return params.realm ? params : null;
 }
 
-async function registryFetch(url, headers = {}, tokenRef = { token: null }) {
+function isRetryableStatus(status) {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+async function fetchWithRetry(url, init = {}, timeoutMs = 20000, retries = 2) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      if (isRetryableStatus(res.status) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1) * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1) * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function registryFetch(url, headers = {}, tokenRef = { token: null }, timeoutMs = 20000) {
   const reqHeaders = { ...headers };
   if (tokenRef.token) reqHeaders.authorization = `Bearer ${tokenRef.token}`;
-  let res = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(20000) });
+  let res = await fetchWithRetry(url, { headers: reqHeaders }, timeoutMs, 2);
   if (res.status === 401) {
     const auth = parseWwwAuthenticate(res.headers.get('www-authenticate'));
     if (auth) {
       const authUrl = new URL(auth.realm);
       if (auth.service) authUrl.searchParams.set('service', auth.service);
       if (auth.scope) authUrl.searchParams.set('scope', auth.scope);
-      const tRes = await fetch(authUrl.toString(), { signal: AbortSignal.timeout(10000) });
+      const tRes = await fetchWithRetry(authUrl.toString(), {}, 15000, 2);
       if (!tRes.ok) throw new Error(`Registry auth failed: HTTP ${tRes.status}`);
       const tJson = await tRes.json();
       tokenRef.token = tJson.token || tJson.access_token || null;
       if (tokenRef.token) {
-        res = await fetch(url, {
+        res = await fetchWithRetry(url, {
           headers: { ...headers, authorization: `Bearer ${tokenRef.token}` },
-          signal: AbortSignal.timeout(20000),
-        });
+        }, timeoutMs, 2);
       }
     }
   }
@@ -113,7 +137,7 @@ export async function pullAndScanImage(imageRef, options = {}) {
     if (totalBytes + (layer.size ?? 0) > maxBytes) {
       throw new Error(`Image "${imageRef}" exceeds ${Math.round(maxBytes / (1024 * 1024))} MB pull limit.`);
     }
-    const bRes = await registryFetch(`${baseUrl}/blobs/${encodeURIComponent(layer.digest)}`, {}, tokenRef);
+    const bRes = await registryFetch(`${baseUrl}/blobs/${encodeURIComponent(layer.digest)}`, {}, tokenRef, 60000);
     const buf = Buffer.from(await bRes.arrayBuffer());
     totalBytes += buf.length;
     if (totalBytes > maxBytes) {

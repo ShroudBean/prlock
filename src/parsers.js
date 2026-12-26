@@ -1102,8 +1102,20 @@ function parseUvLockfile(content) {
  * @returns {{ name: string, protocol: string | null }}
  */
 function parseYarnDescriptor(rawDescriptor) {
-  const first = rawDescriptor.split(',')[0].trim();
-  const unquoted = unquoteYaml(first);
+  let s = rawDescriptor.trim();
+  // Strip outer quote pair before splitting comma-separated specs (e.g. `"fsevents@npm:^2.3.3, fsevents@npm:^2.3.2"`)
+  const outer = unquoteYaml(s);
+  let first = '';
+  let inDouble = false;
+  let inSingle = false;
+  for (let i = 0; i < outer.length; i++) {
+    const ch = outer[i];
+    if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === ',' && !inDouble && !inSingle) break;
+    first += ch;
+  }
+  const unquoted = unquoteYaml(first.trim()).replace(/^["']|["']$/g, '');
   const searchFrom = unquoted.startsWith('@') ? unquoted.indexOf('/') + 1 : 0;
   const atIdx = searchFrom > 0 ? unquoted.indexOf('@', searchFrom) : unquoted.indexOf('@');
   if (atIdx <= 0) return { name: unquoted, protocol: null };
@@ -1384,7 +1396,6 @@ function parseGoSumLockfile(content) {
 
   const packages = [];
   for (const rec of byModVer.values()) {
-    const host = rec.name.includes('/') ? rec.name.split('/')[0].toLowerCase() : 'proxy.golang.org';
     const integrity = rec.zipHash ?? rec.goModHash;
     const artifactHashes = {};
     if (rec.zipHash) artifactHashes['module.zip'] = rec.zipHash;
@@ -1405,7 +1416,9 @@ function parseGoSumLockfile(content) {
       isLocal: false,
       isGit: false,
       isPinnedGit: false,
-      host: host.includes('.') ? host : 'proxy.golang.org',
+      // Module paths (e.g. `go.yaml.in/yaml/v2`) are identifiers, not download registry hosts;
+      // actual downloads resolve through GOPROXY (`proxy.golang.org`).
+      host: 'proxy.golang.org',
     });
   }
 

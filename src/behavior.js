@@ -38,6 +38,27 @@ const POPULAR_PACKAGES = Object.freeze({
   ],
 });
 
+const KNOWN_LEGIT_PACKAGES = Object.freeze({
+  npm: new Set([
+    'preact', 'color', 'dargs', 'crypt', 'lodash-es', 'chalk-pipe', 'clsx', 'minimatch',
+    'glob-parent', 'esbuild-wasm', 'postcss-selector-parser', 'yargs-parser', 'ts-node',
+    'sass-loader', 'cookie-parser', 'node-sass', 'vue-router', 'next-auth', 'react-is',
+    'jest-diff', 'mocha-junit-reporter', 'chokidar', 'debug-fabulous', 'jiti',
+    'react-rnd', 'semiver', 'mquery', 'vargs', 'minimost', 'tslint',
+  ]),
+  cargo: new Set([
+    'hypher', 'base62', 'base64ct', 'bytes-utils', 'serde_yaml', 'serde_bytes', 'clap_lex',
+    'clap_derive', 'clap_builder', 'hyper-util', 'tokio-util', 'tracing-core', 'tracing-subscriber',
+    'rustls-webpki', 'http-body', 'http-body-util', 'sha1', 'sha3', 'tower-http', 'tower-service',
+    'manyhow', 'cbindgen', 'iter_tools',
+  ]),
+  uv: new Set([
+    'pyaml', 'ruamel-yaml', 'pyyaml-env-tag', 'httpx-sse', 'httpcore', 'types-pyyaml',
+    'pytest-cov', 'pytest-asyncio', 'requests-oauthlib', 'flask-cors', 'django-cors-headers',
+    'fastapi-cli', 'pydantic-core', 'sqlalchemy-utils', 'botocore', 's3transfer', 'uvloop',
+  ]),
+});
+
 const LIFECYCLE_KEYS = ['preinstall', 'install', 'postinstall', 'preuninstall', 'postuninstall'];
 const CODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
 const MAX_FILES_PER_PKG = 30;
@@ -117,6 +138,7 @@ export function detectTyposquat(name, ecosystem) {
 
   const lower = name.toLowerCase();
   if (targets.includes(lower)) return null;
+  if (KNOWN_LEGIT_PACKAGES[group]?.has(lower)) return null;
 
   const canon = lower.replace(/[-_.]+/g, '');
   for (const target of targets) {
@@ -370,7 +392,7 @@ export function deobfuscateJsSnippet(src) {
 
 const PY_CMD_HOOK_RE = /\bcmdclass\s*=|\bclass\s+\w+\s*\(\s*(?:install|develop|egg_info)\s*\)/;
 const PY_EXEC_DECODE_RE = /\b(?:eval|exec)\s*\([^)]*(?:b64decode|decompress|codecs\.decode|fromhex)\b/i;
-const PY_DOWNLOAD_EXEC_RE = /\b(?:os\.system|os\.popen|subprocess\.(?:Popen|run|call|check_output))\s*\([^)]*(?:curl|wget|powershell|certutil|base64\s+-d)/i;
+const PY_DOWNLOAD_EXEC_RE = /\b(?:os\.system|os\.popen|subprocess\.(?:Popen|run|call|check_output))\s*\([^)]*(?:curl|wget|powershell|certutil|base64\s+-d|b64decode|fromhex|codecs\.decode)/i;
 const PY_CRED_RE = /(?:\.ssh|\.aws|\.pypirc|\.npmrc|id_rsa|credentials\.json|keychain|AWS_SECRET_ACCESS_KEY|OPENAI_API_KEY|GITHUB_TOKEN|NPM_TOKEN)/i;
 const PY_NET_RE = /\b(?:urllib\.request|requests\.(?:post|put|get)|httpx\.(?:post|put|get)|http\.client|socket\.(?:socket|create_connection))\b|discord(?:app)?\.com\/api\/webhooks|api\.telegram\.org\/bot/i;
 
@@ -531,10 +553,36 @@ export function scanInstalledPackages(baseDir, entries, file) {
   const visitedDirs = new Set();
 
   let pySiteDirs = null;
+  let checkedRootSetupPy = false;
   let cargoRegDirs = null;
 
   for (const entry of entries) {
     if (entry.ecosystem === 'uv' || entry.ecosystem === 'poetry') {
+      if (!checkedRootSetupPy) {
+        checkedRootSetupPy = true;
+        const rootSetup = path.join(baseDir, 'setup.py');
+        if (fs.existsSync(rootSetup)) {
+          try {
+            if (fs.statSync(rootSetup).size <= MAX_FILE_BYTES) {
+              const content = fs.readFileSync(rootSetup, 'utf8');
+              const reason = scanPythonSource(content, 'setup.py', true);
+              if (reason) {
+                findings.push(
+                  makeFinding(
+                    'PRL031',
+                    { ecosystem: entry.ecosystem, name: 'setup.py', version: 'local', location: 'setup.py' },
+                    file,
+                    `setup.py: ${reason}.`,
+                    'Review this Python file before installing or running it in a privileged environment.'
+                  )
+                );
+              }
+            }
+          } catch {
+            // skip unreadable
+          }
+        }
+      }
       if (pySiteDirs === null) pySiteDirs = findPythonSitePackages(baseDir);
       let pkgRoot = null;
       let spUsed = null;

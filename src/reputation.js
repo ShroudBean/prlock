@@ -4,12 +4,28 @@ import { RULES } from './analyze.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-async function fetchJson(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} for ${url}`);
+async function fetchJson(url, retries = 1) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} for ${url}`);
+      }
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+    }
   }
-  return res.json();
+  throw lastErr;
 }
 
 async function runPool(items, concurrency, worker) {
@@ -66,7 +82,7 @@ export async function fetchReputationOnline(entries, options = {}) {
   }
 
   const nowMs = Date.now();
-  await runPool([...unique.values()], 10, async (entry) => {
+  await runPool([...unique.values()], 6, async (entry) => {
     const key = `${entry.ecosystem}:${entry.name}@${entry.version}`;
     try {
       if (entry.ecosystem === 'npm' || entry.ecosystem === 'pnpm' || entry.ecosystem === 'yarn') {

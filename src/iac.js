@@ -223,7 +223,8 @@ export function scanDockerfile(content, file) {
       }
     } else if (op === 'ENV' || op === 'ARG') {
       const key = rest.split(/[\s=]/)[0] ?? '';
-      if (SECRET_ENV_NAME_RE.test(key)) {
+      // Skip pointer variables referencing secret file paths (e.g. `POSTGRES_PASSWORD_FILE`, `ANSIBLE_VAULT_PASSWORD_FILE`)
+      if (SECRET_ENV_NAME_RE.test(key) && !/(?:_FILE|_PATH|_DIR)$/i.test(key)) {
         findings.push(
           makeIacFinding(
             'PRL023',
@@ -502,7 +503,11 @@ export function scanTerraform(content, file) {
     }
 
     const secretAssign = trimmed.match(/\b([a-zA-Z0-9_]*(?:password|secret|api_key|token|private_key)[a-zA-Z0-9_]*)\s*=\s*["']([^"'${}]{6,})["']/i);
-    if (secretAssign) {
+    if (
+      secretAssign &&
+      !/(?:^http_tokens$|_tokens$|_token_(?:url|uri|ttl|endpoint|type|arn|name|id|ref)$|_secret_(?:arn|name|id|ref|path|file)$|_password_(?:file|path)$)/i.test(secretAssign[1]) &&
+      !/^(?:required|optional)$/i.test(secretAssign[2].trim())
+    ) {
       findings.push(
         makeIacFinding(
           'PRL036',

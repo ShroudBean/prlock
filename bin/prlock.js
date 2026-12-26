@@ -344,7 +344,7 @@ async function main() {
   const lockfileContexts = [];
 
   const standaloneIacOnly =
-    (useScanIac || opts.scanSecrets || Boolean(opts.imageTar) || Boolean(opts.image)) &&
+    (useScanIac || opts.scanSecrets || Boolean(opts.imageTar) || Boolean(opts.image) || opts.sandbox || Boolean(opts.sandboxTrace)) &&
     !opts.all &&
     !opts.audit &&
     !opts.from &&
@@ -686,7 +686,7 @@ async function main() {
   }
 
   // Opt-in hardened isolated container sandbox check / behavior trace
-  if (opts.sandbox) {
+  if (opts.sandbox || opts.sandboxTrace) {
     const sb = runSandboxCheck(opts.cwd, { traceScript: opts.sandboxTrace });
     if (!sb.available) {
       throw new Error(sb.message);

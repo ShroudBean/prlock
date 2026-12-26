@@ -128,8 +128,19 @@ export function tokenizeJs(src) {
 export function analyzeJsIndirection(src) {
   if (!src || typeof src !== 'string') return [];
   const tokens = tokenizeJs(src);
-  const aliases = new Map(); // alias -> target dangerous global
+  /** @type {Array<Map<string, string | null>>} */
+  const scopes = [new Map()]; // null marks a shadowed local binding
   const reasons = new Set();
+
+  const resolveAlias = (name) => {
+    for (let s = scopes.length - 1; s >= 0; s--) {
+      if (scopes[s].has(name)) return scopes[s].get(name);
+    }
+    return null;
+  };
+  const setAlias = (name, target) => {
+    scopes[scopes.length - 1].set(name, target);
+  };
 
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
@@ -139,13 +150,35 @@ export function analyzeJsIndirection(src) {
     const t4 = tokens[i + 4];
     const t5 = tokens[i + 5];
 
+    if (t.type === 'punct' && t.value === '{') {
+      const prev = tokens[i - 1];
+      if (prev?.value !== 'const' && prev?.value !== 'let' && prev?.value !== 'var') {
+        scopes.push(new Map());
+      }
+      continue;
+    }
+    if (t.type === 'punct' && t.value === '}') {
+      if (scopes.length > 1) scopes.pop();
+      continue;
+    }
+    // Shadow `catch (e)` bindings inside the upcoming catch block
+    if (t.type === 'ident' && t.value === 'catch' && t1?.value === '(' && t2?.type === 'ident' && t3?.value === ')') {
+      if (tokens[i + 4]?.value === '{') {
+        scopes.push(new Map([[t2.value, null]]));
+        i += 4;
+        continue;
+      }
+    }
+
     // Direct alias: `const e = eval` or `const fn = Function` or `const f = globalThis.fetch`
     if (t.type === 'ident' && (t.value === 'const' || t.value === 'let' || t.value === 'var')) {
       if (t1?.type === 'ident' && t2?.type === 'punct' && t2.value === '=') {
         if (t3?.type === 'ident' && DANGEROUS_GLOBALS.has(t3.value)) {
           // Ensure it's not a call like `const x = require('fs')` — must terminate expression
           if (!t4 || t4.value === ';' || t4.value === ',' || t4.value === ')' || t4.line !== t3.line) {
-            aliases.set(t1.value, t3.value);
+            setAlias(t1.value, t3.value);
+          } else {
+            setAlias(t1.value, null);
           }
         } else if (
           t3?.type === 'ident' &&
@@ -156,8 +189,13 @@ export function analyzeJsIndirection(src) {
         ) {
           const t6 = tokens[i + 6];
           if (!t6 || t6.value === ';' || t6.value === ',' || t6.line !== t5.line) {
-            aliases.set(t1.value, `${t3.value}.${t5.value}`);
+            setAlias(t1.value, `${t3.value}.${t5.value}`);
+          } else {
+            setAlias(t1.value, null);
           }
+        } else {
+          // Shadow outer alias when redeclared to a non-dangerous value in inner scope
+          setAlias(t1.value, null);
         }
       }
 
@@ -185,22 +223,23 @@ export function analyzeJsIndirection(src) {
           GLOBAL_CONTAINERS.has(tokens[j + 2].value)
         ) {
           for (const [alias, target] of found) {
-            aliases.set(alias, `${tokens[j + 2].value}.${target}`);
+            setAlias(alias, `${tokens[j + 2].value}.${target}`);
           }
+          i = j + 2;
+          continue;
         }
+        // Skip past object destructuring braces so they don't imbalance the scope stack
+        i = j;
+        continue;
       }
     }
 
     // Call to an aliased dangerous global: `e(payload)`
-    if (
-      t.type === 'ident' &&
-      aliases.has(t.value) &&
-      t1?.value === '(' &&
-      !JS_KEYWORDS.has(t.value)
-    ) {
+    const target = t.type === 'ident' && !JS_KEYWORDS.has(t.value) ? resolveAlias(t.value) : null;
+    if (target && t1?.value === '(') {
       const prev = tokens[i - 1];
       if (!prev || (prev.value !== '.' && prev.value !== 'function' && prev.value !== 'const' && prev.value !== 'let' && prev.value !== 'var')) {
-        reasons.add(`aliased call "${t.value}(...)" invoking ${aliases.get(t.value)} (line ${t.line})`);
+        reasons.add(`aliased call "${t.value}(...)" invoking ${target} (line ${t.line})`);
       }
     }
 

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-26
+
+### Fixed
+- **Go `go.sum` strict registry (`PRL004`, `src/parsers.js`):** use `proxy.golang.org` as the download host instead of treating module import domains (e.g. `go.yaml.in/yaml/v2`) as unauthorized registry hosts (eliminated 271/303 false positives on `go.sum`).
+- **Yarn descriptor unquoting (`PRL008`, `src/parsers.js`):** strip outer quotes before splitting comma-separated descriptors so package names no longer leak a stray leading `"` (e.g. `"fsevents@2.3.3`).
+- **Typosquatting allowlist (`PRL014`, `src/behavior.js`):** added `KNOWN_LEGIT_PACKAGES` covering verified sibling packages caught across 809 real repos (`preact`, `color`, `dargs`, `crypt`, `react-rnd`, `semiver`, `mquery`, `vargs`, `minimost`, `tslint`, `hypher`, `base62`, `manyhow`, `cbindgen`, `iter_tools`, `pyaml`).
+- **Baseline audit duplicate dedup (`PRL009`, `src/analyze.js`):** emit at most one `PRL009` finding per package in `--audit` mode instead of `N-1` redundant rows (dropped 13,132 → 8,652 across 210 repos).
+- **Secret scanner perf & accuracy (`PRL041`, `src/secrets.js`):** added whole-file pre-filter regex, skipped `test`/`tests`/`__tests__`/`fixtures`/`testdata` and `.svg`/`.map`/`.lock`/`.sum`/`.csv`/`.tsv`/`.snap` files (matching JSDoc), and skipped repeated-character dummy placeholders like `sk-xxxx...`.
+- **Go reachability (`src/reachability.js`):** replaced quoted-string regex with a comment-stripping Go `import` / `import (...)` parser so non-import string literals are no longer marked as direct imports.
+- **Python `setup.py` detection (`PRL031`, `src/behavior.js`):** detect `b64decode`/`fromhex`/`codecs.decode` inside `os`/`subprocess` calls and scan root `setup.py` in `uv`/`poetry` repos even without `.venv`.
+- **IaC false positives (`PRL023`/`PRL036`, `src/iac.js`):** ignore `*_FILE`/`*_PATH`/`*_DIR` Dockerfile secret-path env vars and Terraform IMDSv2 `http_tokens = "required"` metadata config.
+- **JS lexical scope tracking (`PRL033`, `src/ast.js`):** added block/function scope stack with `catch (e)` and local redeclaration shadowing and destructuring brace handling.
+- **Network retries & timeouts (`src/registry.js`, `src/osv.js`, `src/reputation.js`):** added exponential-backoff retries on transient errors/`429`/`5xx`, raised blob timeout to `60s`, OSV to `25s` (with partial-batch tolerance and non-fatal KEV/EPSS warnings), and reputation to `10s` at concurrency `6`.
+- **Sandbox CLI UX (`bin/prlock.js`):** allow `--sandbox` / `--sandbox-trace` standalone outside git repos so missing Docker/Podman is reported clearly.
+- **Docs (`README.md`):** synced rule range (`PRL001`–`PRL041`) and version references.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
